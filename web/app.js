@@ -4,6 +4,7 @@ import {
   fetchProgress,
   saveProgress,
   importPdf,
+  deleteDocument,
   pdfFileUrl,
   getServiceBase,
   setServiceBase,
@@ -142,7 +143,18 @@ async function refreshLibrary() {
       state.bundleImportDocId = doc.id;
       $('#bundle-import-input').click();
     });
-    actionTd.append(openButton, bundleExportButton, bundleImportButton);
+    // 删除文档（Issue #11）：删除前要求确认（对话框），取消零操作；确认后调
+    // 服务端删除接口（标记先行有序删除副本/解析/译文/阅读位置，源文件不受影响）。
+    const deleteButton = document.createElement('button');
+    deleteButton.type = 'button';
+    deleteButton.textContent = '删除';
+    deleteButton.dataset.docDelete = '';
+    deleteButton.dataset.docId = doc.id;
+    deleteButton.title = '删除书库文档：确认后删除书库副本、解析、译文与阅读位置（源文件不受影响）';
+    deleteButton.addEventListener('click', () => {
+      openDeleteDialog(doc);
+    });
+    actionTd.append(openButton, bundleExportButton, bundleImportButton, deleteButton);
 
     tr.append(nameTd, pagesTd, sizeTd, identityTd, lastReadTd, actionTd);
     rows.append(tr);
@@ -316,6 +328,43 @@ $('#bundle-import-input').addEventListener('change', (event) => {
     showStatus($('#bundle-status'), `校验失败：${err.message}`);
   });
 });
+
+/* 删除文档（Issue #11）：删除前要求确认——取消零操作（不发请求、零写入），
+   确认后调服务端删除接口并刷新书库。 */
+const deleteDialog = $('#delete-dialog');
+let pendingDeleteDoc = null;
+
+function openDeleteDialog(doc) {
+  pendingDeleteDoc = doc;
+  $('#delete-doc-summary').textContent =
+    `确定删除「${doc.name}」吗？将删除书库 PDF 副本及其解析结果、译文与阅读位置；` +
+    `你最初导入的源文件不受影响。此操作不可撤销。`;
+  deleteDialog.showModal();
+}
+
+deleteDialog.addEventListener('close', () => {
+  const doc = pendingDeleteDoc;
+  pendingDeleteDoc = null;
+  // 取消/关闭：未发送任何删除请求，文档与成果保持原样。
+  if (deleteDialog.returnValue !== 'confirm' || !doc?.id) return;
+  handleDocumentDelete(doc);
+});
+
+async function handleDocumentDelete(doc) {
+  const status = $('#import-status');
+  try {
+    showStatus(status, `正在删除「${doc.name}」…`);
+    await deleteDocument(doc.id);
+    showStatus(
+      status,
+      `已删除「${doc.name}」：书库副本、解析结果、译文与阅读位置已移除（源文件不受影响）。`,
+    );
+  } catch (err) {
+    showStatus(status, `删除失败：${err.message}`);
+    return;
+  }
+  await refreshLibrary();
+}
 
 /* 服务设置 */
 const settingsDialog = $('#settings-dialog');

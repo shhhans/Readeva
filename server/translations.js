@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readJson, writeFileAtomic } from './fs-utils.js';
+import { readJson, writeFileAtomic, removePath } from './fs-utils.js';
 
 export const TRANSLATIONS_SCHEMA_VERSION = 1;
 /** 默认目标语言（父规格：翻译默认中文）。 */
@@ -152,5 +152,28 @@ export class TranslationStore {
 
   async _clearNow(file) {
     await fs.promises.rm(file, { force: true });
+  }
+
+  /**
+   * 删除文档的全部译文（Issue #11 删除联动）：移除 translations/<docId>/ 目录
+   * （各 parseId 绑定的译文文件），并清理该文档的串行写链条目。目录不存在
+   * （从未翻译/已删除）时静默成功。删除后 list/find 对该文档返回空/null。
+   *
+   * 时序：本方法在书库删除标记落盘之后调用（标记先行）——在途保存已在标记前
+   * 的文档锁临界区内完成（随后随目录移除清掉），标记后的保存被写前存在性检查
+   * 丢弃，目录移除后无写入可重建译文文件。
+   */
+  async deleteDoc(docId) {
+    const warnings = [];
+    const dir = this.docDir(docId);
+    try {
+      await removePath(dir);
+    } catch (err) {
+      warnings.push(`translations/${docId}: ${err.message}`);
+    }
+    for (const file of [...this.saveChains.keys()]) {
+      if (path.dirname(file) === dir) this.saveChains.delete(file);
+    }
+    return warnings;
   }
 }

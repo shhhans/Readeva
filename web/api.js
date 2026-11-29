@@ -35,6 +35,13 @@ export const fetchDocuments = () => request('/api/documents');
 
 export const fetchDocument = (id) => request(`/api/documents/${id}`);
 
+/**
+ * 删除书库文档（Issue #11）：服务端标记先行有序删除书库 PDF 副本、解析、
+ * 译文、阅读位置与文档元数据（导入源文件不在书库内，不受影响）。
+ * 确认交互由调用方实现：取消时不调用本函数（零请求、零写入）。
+ */
+export const deleteDocument = (id) => request(`/api/documents/${id}`, { method: 'DELETE' });
+
 export const fetchProgress = (id) => request(`/api/documents/${id}/progress`);
 
 export const saveProgress = (id, page, zoom) =>

@@ -303,6 +303,41 @@ app.get('/api/documents/:id', (req, res) => {
   res.json({ document: doc });
 });
 
+// 删除书库文档（Issue #11）：确认由客户端对话框实现（取消零请求）；服务端执行
+// 标记先行的有序删除——
+// ⓪ 调度内存态同步清理：未开始任务移除（队列/置顶/重解析标记），运行中任务
+//    返回后被写前存在性检查丢弃——不重建被删除成果（验收 3）；
+// ① 删除标记：documents.json 条目移除并原子写回（内存 documents 同步，此后所有
+//    按 getDocument 判定的既有端点自然 404；重开/重启不恢复已删除记录，验收 4）；
+// ② 成果移除：书库 PDF 副本、阅读位置（library）；解析页记录与状态索引
+//    （parseStore.deleteDoc）；译文（translationStore.deleteDoc）。
+// 导入源文件不在书库内（导入时复制到书库），删除不触碰任何导入源路径（验收 2）。
+// 已删除文档重复删除：404（同其他端点语义）。
+app.delete('/api/documents/:id', async (req, res, next) => {
+  try {
+    const doc = library.getDocument(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'document not found' });
+    // ⓪ 调度器内存态同步清理（未配置解析服务时无调度器可清）：未开始任务即刻
+    //    摘除（队列/置顶/重解析标记）——在首个 await 之前完成，消除「运行中页
+    //    完成 → pump 派发下一页」与队列清除之间的竞态窗口（与 #6 到期处置在
+    //    takeNext 中同步处置同策略）。运行中任务不取消：返回后被写前存在性
+    //    检查丢弃（删除标记已先行落盘，验收 3）。
+    parseTasks?.handleDocumentDeleted(doc.id);
+    // ① 删除标记：documents.json 条目移除并原子写回（内存 documents 同步，此后
+    //    所有按 getDocument 判定的既有端点自然 404；重开/重启不恢复，验收 4）。
+    const { warnings } = await library.deleteDocument(doc.id);
+    // ② 成果目录移除（标记已落盘，无并发写竞态；逐项尽力删除，失败记 warnings）。
+    warnings.push(...(await parseStore.deleteDoc(doc.id)));
+    warnings.push(...(await translationStore.deleteDoc(doc.id)));
+    for (const warning of warnings) {
+      console.warn(`document deletion residual (doc=${doc.id}): ${warning}`);
+    }
+    res.json({ deleted: true, id: doc.id, warnings });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get('/api/documents/:id/file', (req, res) => {
   const doc = library.getDocument(req.params.id);
   if (!doc || !library.hasPdf(doc.id)) {
@@ -732,34 +767,46 @@ app.post('/api/documents/:id/pages/:page/translations', async (req, res, next) =
       return res.status(502).json({ error: `translation failed: ${err.message}` });
     }
 
-    // 防污染：解析替换期间返回的旧翻译响应不得写入新解析——落盘前再次校验
-    // parseId 仍与当前页解析一致（不一致一律丢弃，不产生任何写入）。
-    const latest = parseStore.getRecord(doc.id, page);
-    if (!latest || latest.status !== 'succeeded' || latest.parseId !== parseId) {
+    // 防污染 + 删除联动（Issue #11）：最终校验与写入按文档串行（与删除标记互斥）——
+    // 解析替换期间返回的旧翻译响应不得写入新解析；文档已删除的在途翻译直接丢弃
+    //（不写译文、不建目录，不重建被删除成果，验收 3：运行中结果迟到不落盘）。
+    const outcome = await library.withDocLock(doc.id, async () => {
+      if (!library.getDocument(doc.id)) return { deleted: true };
+      // 落盘前再次校验 parseId 仍与当前页解析一致（不一致一律丢弃，不产生任何写入）。
+      const latest = parseStore.getRecord(doc.id, page);
+      if (!latest || latest.status !== 'succeeded' || latest.parseId !== parseId) {
+        return { conflict: true, parseId: latest?.parseId ?? null };
+      }
+
+      const now = new Date().toISOString();
+      const entry = {
+        id: translationId(sourceKey, targetLanguage),
+        documentId: doc.id,
+        parseId,
+        page,
+        sourceKind,
+        blockId,
+        sourceKey,
+        // 块译文不重复存块文本（解析记录本身就是源）；选文存归一化源文本供展示与复用。
+        sourceText: sourceKind === 'selection' ? sourceText : null,
+        targetLanguage,
+        text: translated.text,
+        model: translated.model,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await translationStore.save(doc.id, parseId, entry);
+      return { entry };
+    });
+    if (outcome.deleted) {
+      return res.status(404).json({ error: 'document not found' });
+    }
+    if (outcome.conflict) {
       return res
         .status(409)
-        .json({ error: 'page parse replaced during translation', parseId: latest?.parseId ?? null });
+        .json({ error: 'page parse replaced during translation', parseId: outcome.parseId });
     }
-
-    const now = new Date().toISOString();
-    const entry = {
-      id: translationId(sourceKey, targetLanguage),
-      documentId: doc.id,
-      parseId,
-      page,
-      sourceKind,
-      blockId,
-      sourceKey,
-      // 块译文不重复存块文本（解析记录本身就是源）；选文存归一化源文本供展示与复用。
-      sourceText: sourceKind === 'selection' ? sourceText : null,
-      targetLanguage,
-      text: translated.text,
-      model: translated.model,
-      createdAt: now,
-      updatedAt: now,
-    };
-    await translationStore.save(doc.id, parseId, entry);
-    res.status(201).json({ reused: false, translation: entry });
+    res.status(201).json({ reused: false, translation: outcome.entry });
   } catch (err) {
     next(err);
   }
@@ -864,6 +911,10 @@ app.use('/api', (err, req, res, next) => {
     const payload = { error: err.message };
     if (err.code) payload.code = err.code;
     return res.status(err.status ?? 400).json(payload);
+  }
+  // 文档不存在（含删除竞态中的 setProgress/删除标记先行后的写入拒绝）：404。
+  if (err.status === 404) {
+    return res.status(404).json({ error: err.message });
   }
   if (err.type === 'entity.parse.failed' || err.type === 'entity.too.large') {
     return res.status(err.statusCode ?? 400).json({ error: err.message });

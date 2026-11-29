@@ -213,6 +213,37 @@ export class ParseTaskManager {
     }
   }
 
+  /* ---------------- 文档删除联动（Issue #11） ---------------- */
+
+  /**
+   * 文档删除联动：移除该文档所有**未开始任务**与调度内存态（队列、置顶标记、
+   * 重新解析标记、扫全会话、开局填充、pacing 状态与定时器、会话记录、重解析
+   * 失败反馈与耗时样本）；释放整本 PDF 抽取缓存（运行中任务已持有单页字节，
+   * 不受影响）。运行中的任务不取消（异步任务无法中断）：其完成回调经
+   * persistParseResult / persistParseFailure 的写前存在性检查丢弃结果——删除后
+   * 的解析返回不重建任何被删除成果；running 表项由任务自身的 finally 清理。
+   *
+   * 调用时机：书库删除标记落盘之后（删除标记先行）。
+   */
+  handleDocumentDeleted(docId) {
+    this.queues.delete(docId);
+    this.pinned.delete(docId);
+    this.reparseSet.delete(docId);
+    for (const key of [...this.reparseFailures.keys()]) {
+      if (key.startsWith(`${docId}:`)) this.reparseFailures.delete(key);
+    }
+    for (const key of [...this.dispatchTimes.keys()]) {
+      if (key.startsWith(`${docId}:`)) this.dispatchTimes.delete(key);
+    }
+    this.lastSeen.delete(docId);
+    this.sweepSessions.delete(docId);
+    this.openingBurst.delete(docId);
+    this.clearDocTimer(docId);
+    this.lastSweepDispatchAtMap.delete(docId);
+    this.currentPage.delete(docId);
+    this.extractor.release(docId);
+  }
+
   /* ---------------- 调度入口 ---------------- */
 
   /**
@@ -224,7 +255,7 @@ export class ParseTaskManager {
    */
   updateReadingPosition(docId, page) {
     const doc = this.library.getDocument(docId);
-    if (!doc) throw new DoclingServiceError('document not found');
+    if (!doc) throw new DoclingServiceError('document not found', { status: 404 });
     // 阅读位置上报 = 客户端活动（会话存续，Issue #6）；当前页记录用于 pacing 豁免。
     this.touch(docId);
     this.currentPage.set(docId, page);
@@ -518,7 +549,9 @@ export class ParseTaskManager {
         // 重新解析失败不落盘（保留原解析与译文——不覆盖 succeeded 记录）：
         // 失败原因已由 runReparse 记入内存 reparseFailures，由状态端点反馈。
         if (isReparse) return null;
-        return this.store.saveFailure(docId, page, err, { requestedAt });
+        // 失败记录落盘走删除联动（Issue #11）：文档已删除时不落失败记录、
+        // 不建目录（不重建被删除成果）。
+        return this.persistParseFailure(docId, page, err, { requestedAt });
       })
       .finally(() => {
         set.delete(page);
@@ -578,9 +611,46 @@ export class ParseTaskManager {
     };
   }
 
+  /**
+   * 解析成果落盘（删除联动，Issue #11 验收 3）：与文档删除的标记步骤按文档
+   * 串行（library.withDocLock），写前检查文档存在性——文档已删除时丢弃结果，
+   * 不写页记录、不建目录、不重建任何被删除成果（运行中结果迟到不重建）。
+   * 返回是否已落盘（供调用方记日志）。
+   */
+  async persistParseResult(docId, page, payload) {
+    let persisted = false;
+    await this.library.withDocLock(docId, async () => {
+      if (!this.library.getDocument(docId)) return;
+      await this.store.saveResult(docId, page, payload);
+      persisted = true;
+    });
+    if (!persisted) {
+      console.warn(
+        `parse result discarded: document deleted during parse (doc=${docId} page=${page})`,
+      );
+    }
+    return persisted;
+  }
+
+  /** 失败记录落盘（删除联动，语义同 persistParseResult）：已删除文档不落失败记录。 */
+  async persistParseFailure(docId, page, error, { requestedAt } = {}) {
+    let persisted = false;
+    await this.library.withDocLock(docId, async () => {
+      if (!this.library.getDocument(docId)) return;
+      await this.store.saveFailure(docId, page, error, { requestedAt });
+      persisted = true;
+    });
+    if (!persisted) {
+      console.warn(
+        `parse failure record discarded: document deleted (doc=${docId} page=${page})`,
+      );
+    }
+    return persisted;
+  }
+
   async run(docId, page, requestedAt) {
     const { result, pageBytes } = await this.convertPage(docId, page);
-    await this.store.saveResult(docId, page, {
+    await this.persistParseResult(docId, page, {
       parseId: result.parseId,
       blocks: result.blocks,
       meta: this.buildParseMeta(requestedAt, result, pageBytes),
@@ -603,15 +673,27 @@ export class ParseTaskManager {
       const previous = this.store.getRecord(docId, page);
       const previousParseId = previous?.status === 'succeeded' ? previous.parseId : null;
       const { result, pageBytes } = await this.convertPage(docId, page);
-      // ① 先原子写新页记录：整体替换该页解析（新 parseId）。
-      await this.store.saveResult(docId, page, {
-        parseId: result.parseId,
-        blocks: result.blocks,
-        meta: this.buildParseMeta(requestedAt, result, pageBytes),
+      // ①+② 在同一文档锁临界区内：写前存在性检查（删除联动，Issue #11）→
+      // 原子写新页记录（整体替换该页解析，新 parseId）→ 清除旧身份绑定译文
+      //（解析身份变化时；与该文件在途写入串行）。文档已删除时整体丢弃：
+      // 不写新记录、不清译文（成果目录已随删除移除，验收 3）。
+      let persisted = false;
+      await this.library.withDocLock(docId, async () => {
+        if (!this.library.getDocument(docId)) return;
+        await this.store.saveResult(docId, page, {
+          parseId: result.parseId,
+          blocks: result.blocks,
+          meta: this.buildParseMeta(requestedAt, result, pageBytes),
+        });
+        if (previousParseId && previousParseId !== result.parseId) {
+          await this.clearBoundTranslations(docId, previousParseId);
+        }
+        persisted = true;
       });
-      // ② 再清除旧身份绑定译文（解析身份变化时；与该文件在途写入串行）。
-      if (previousParseId && previousParseId !== result.parseId) {
-        await this.clearBoundTranslations(docId, previousParseId);
+      if (!persisted) {
+        console.warn(
+          `reparse result discarded: document deleted during reparse (doc=${docId} page=${page})`,
+        );
       }
       this.reparseFailures.delete(`${docId}:${page}`);
       return result;

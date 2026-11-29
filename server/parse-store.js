@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readJson, writeFileAtomic } from './fs-utils.js';
+import { readJson, writeFileAtomic, removePath } from './fs-utils.js';
 
 export const PARSE_SCHEMA_VERSION = 1;
 
@@ -204,6 +204,31 @@ export class ParseStore {
     for (const docId of [...this.indexCache.keys()]) {
       if (!validDocIds.has(docId)) this.indexCache.delete(docId);
     }
+  }
+
+  /**
+   * 删除文档的全部解析成果（Issue #11 删除联动）：移除 parses/<docId>/ 目录
+   * （页记录 + 状态索引 index.json），并清理该文档的状态缓存与索引写链。
+   * 目录不存在（从未解析/已删除）时静默成功。删除后该文档所有页 getStatus
+   * 返回 null（未开始），重启不恢复任何页记录。
+   *
+   * 时序：本方法在书库删除标记落盘之后调用（标记先行）——在途保存已在标记
+   * 前的文档锁临界区内完成（随后随目录移除清掉），标记后的保存被写前存在性
+   * 检查丢弃；残余的索引写链任务在目录移除后因页文件 stat 失败自然空转。
+   */
+  async deleteDoc(docId) {
+    const warnings = [];
+    try {
+      await removePath(this.docDir(docId));
+    } catch (err) {
+      warnings.push(`parses/${docId}: ${err.message}`);
+    }
+    for (const key of [...this.statusCache.keys()]) {
+      if (key.startsWith(`${docId}:`)) this.statusCache.delete(key);
+    }
+    this.indexCache.delete(docId);
+    this.indexChains.delete(docId);
+    return warnings;
   }
 
   hasSucceeded(docId, page) {

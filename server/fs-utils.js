@@ -34,3 +34,23 @@ export async function writeFileAtomic(file, data) {
     }
   }
 }
+
+/**
+ * 删除文件或目录（递归，Issue #11 删除联动）。Windows 上目标被其他句柄打开时
+ * rm 可能抛 EPERM/EBUSY/EACCES，短暂重试即可恢复；目标不存在时静默成功
+ * （force 语义，调用方无需先行存在性检查）。
+ */
+export async function removePath(target) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (attempt < 4 && ['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
+        await delay(50 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
