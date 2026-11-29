@@ -327,7 +327,8 @@ tbody tr:last-child td { border-bottom: none; }
   word-break: break-word;
 }
 
-.parse-entry-retry {
+.parse-entry-retry,
+.parse-entry-reparse {
   margin-left: auto;
   padding: 4px 10px;
   font-size: 12px;

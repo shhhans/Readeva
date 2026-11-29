@@ -28,12 +28,24 @@ import { DoclingServiceError, PageExtractor } from './docling.js';
  * - 重连（重新上报阅读位置）按当前阅读位置重新调度未完成页（复用本文件的重排规则），
  *   已完成页复用持久化结果不重新解析；宽限内回来队列不受影响；
  * - 跨文档取任务轮转（round-robin）：并发下不单个文档排空。
+ *
+ * 重新解析与安全替换（Issue #9）：
+ * - startReparse：对已完成页强制重新解析（替换语义）；未开始/失败页等同显式解析请求；
+ *   同一页不并发两个解析任务（复用 start() 的幂等路径，不绕过 running 检查）；
+ * - 成功：先原子写新页记录（整体替换该页解析），再清除旧 parseId 绑定的译文文件
+ *   （translations/<docId>/<oldParseId>.json，与该文件在途写入串行）；写顺序保证
+ *   写失败不丢旧译文；解析身份不变（相同内容重解析）时译文仍有效，不清除；
+ * - 失败：不触碰持久化记录（原解析与译文保留），失败原因记入内存 reparseFailures，
+ *   由状态端点以 reparseFailed 反馈（重解析失败 ≠ 页解析失败）；
+ * - 首版每页仅保留当前解析结果（替换即覆盖，无历史版本）。
  */
 export class ParseTaskManager {
-  constructor({ store, adapter, library, concurrency = 2, sweepDelayMs = 0, sweepPacingFactor = 0.5, clientGraceMs = 60000 }) {
+  constructor({ store, adapter, library, translations = null, concurrency = 2, sweepDelayMs = 0, sweepPacingFactor = 0.5, clientGraceMs = 60000 }) {
     this.store = store;
     this.adapter = adapter;
     this.library = library;
+    // 译文存储（Issue #9）：重新解析替换成功后清除旧 parseId 绑定的译文文件。
+    this.translations = translations;
     const parsed = Number(concurrency);
     // 并发上限与解析服务能力匹配，默认 2（docling_service 线程池同步为 2），最小 1；
     // 本机 2GB pagefile 下 2 是稳妥上限。
@@ -77,6 +89,10 @@ export class ParseTaskManager {
     this.queues = new Map();
     /** docId -> Set<page>，显式解析请求/重试的置顶标记：阅读位置重排不会降级置顶页。 */
     this.pinned = new Map();
+    /** docId -> Set<page>，重新解析标记（排队中/运行中的重解析任务；完成时移除，Issue #9）。 */
+    this.reparseSet = new Map();
+    /** `${docId}:${page}` -> { error, failedAt }，最近一次重新解析失败（内存反馈，不落盘，Issue #9）。 */
+    this.reparseFailures = new Map();
     /** docId -> 最近客户端活动时间戳（会话存续，Issue #6）。 */
     this.lastSeen = new Map();
     // 周期性会话检查：超出宽限期的文档执行到期处置（完成已开始页、清除未开始队列）。
@@ -114,6 +130,16 @@ export class ParseTaskManager {
     if (this.isRunning(docId, page)) return 'running';
     if (this.isQueued(docId, page)) return 'queued';
     return 'idle';
+  }
+
+  /** 该页当前是否有排队中/运行中的重新解析任务（Issue #9）。 */
+  isReparse(docId, page) {
+    return this.reparseSet.get(docId)?.has(page) ?? false;
+  }
+
+  /** 最近一次重新解析失败的内存反馈（Issue #9）；无则 null。 */
+  getReparseFailure(docId, page) {
+    return this.reparseFailures.get(`${docId}:${page}`) ?? null;
   }
 
   /* ---------------- 客户端会话与宽限期（Issue #6） ---------------- */
@@ -154,6 +180,9 @@ export class ParseTaskManager {
   expireDoc(docId) {
     this.queues.delete(docId);
     this.pinned.delete(docId);
+    // 重新解析：尚未开始（排队中）的重解析任务一并清除；运行中的重解析不取消、
+    // 继续跑完并在成功时替换（与「完成已开始页」同语义，Issue #9）。
+    this.reparseSet.delete(docId);
     this.sweepSessions.delete(docId);
     this.openingBurst.delete(docId);
     this.clearDocTimer(docId);
@@ -205,14 +234,18 @@ export class ParseTaskManager {
     // 置顶页在前（按置顶顺序），其余按阅读顺序重排（B1：全部走轻量状态索引）。
     const pinned = [...(this.pinned.get(docId) ?? [])];
     const pinnedSet = new Set(pinned);
+    const reparseSet = this.reparseSet.get(docId) ?? null;
     const queue = [...pinned, ...order.filter((p) => !pinnedSet.has(p))].filter((p) => {
       if (this.isRunning(docId, p)) return false;
+      // 重新解析任务（已成功页的重解析标记）保留在队列，不因已有落盘记录被清除（Issue #9）。
+      if (reparseSet?.has(p)) return true;
       // 无落盘记录 = 未开始；成功/失败页均不自动入队。
       return !this.store.getStatus(docId, p);
     });
-    // 清理已有落盘结果的置顶标记（成功复用/失败显式重试均已处理）。
+    // 清理已有落盘结果的置顶标记（成功复用/失败显式重试均已处理）；
+    // 重新解析任务例外：置顶标记保留到实际派发（claimNext 消耗，Issue #9）。
     for (const p of pinned) {
-      if (this.store.getStatus(docId, p)) this.pinned.get(docId)?.delete(p);
+      if (this.store.getStatus(docId, p) && !reparseSet?.has(p)) this.pinned.get(docId)?.delete(p);
     }
     this.setQueue(docId, queue);
     // 扫全会话管理：文档首次上报（无进行中会话）授予开局填充额度——立即填满
@@ -227,17 +260,10 @@ export class ParseTaskManager {
   }
 
   /**
-   * 显式页解析请求 / 失败页重试：置于队列最前，尽快开始。
-   * 返回 'started' | 'running' | 'reused'；并发占满时任务排队（响应 202 queued）。
+   * 显式解析请求入队：置顶（pinned）+ 队首。start() 与 startReparse() 共用
+   * （沿用 #5 调度语义：随后的阅读位置重排不降级置顶页，并发占满时排队）。
    */
-  start(docId, page) {
-    // 显式解析请求/重试 = 客户端活动（会话存续，Issue #6）。
-    this.touch(docId);
-    const current = this.status(docId, page);
-    if (current === 'running') return 'running';
-    if (typeof current === 'object' && current.status === 'succeeded') return 'reused';
-    // 失败页重试同样走这里：重新入队（置于队首），成功后由 saveResult 替换失败记录。
-    // 置顶标记：随后的阅读位置重排不会把该页降级（顺手项②）。
+  enqueuePinned(docId, page) {
     let set = this.pinned.get(docId);
     if (!set) {
       set = new Set();
@@ -254,6 +280,51 @@ export class ParseTaskManager {
     }
     queue.unshift(page);
     this.pump();
+  }
+
+  /**
+   * 显式页解析请求 / 失败页重试：置于队列最前，尽快开始。
+   * 返回 'started' | 'running' | 'reused'；并发占满时任务排队（响应 202 queued）。
+   */
+  start(docId, page) {
+    // 显式解析请求/重试 = 客户端活动（会话存续，Issue #6）。
+    this.touch(docId);
+    const current = this.status(docId, page);
+    if (current === 'running') return 'running';
+    if (typeof current === 'object' && current.status === 'succeeded') return 'reused';
+    // 失败页重试同样走这里：重新入队（置于队首），成功后由 saveResult 替换失败记录。
+    // 重试解析即「无替换语义的普通解析」：清除重解析失败反馈（若有）。
+    this.reparseFailures.delete(`${docId}:${page}`);
+    this.enqueuePinned(docId, page);
+    return 'started';
+  }
+
+  /**
+   * 重新解析请求（Issue #9）：对指定页强制重新解析，新结果成功后整体替换该页
+   * 解析并清除旧 parseId 绑定的译文；失败保留原解析与译文。
+   * 返回 'started' | 'running'；并发占满时任务置顶排队（响应 202 queued）。
+   *
+   * - 进行中（含排队/运行中的重新解析）→ 'running'：同一页不并发两个解析任务
+   *   （复用 start() 的幂等语义，不绕过 running 检查）；
+   * - 已完成（succeeded）页：标记替换语义（reparseSet）并入队队首——派发后走
+   *   runReparse 替换链路；
+   * - 未开始/失败页：无旧解析可替换，等同显式解析请求（普通解析链路）。
+   */
+  startReparse(docId, page) {
+    this.touch(docId);
+    // 新的重新解析请求开始：清除上一次失败的内存反馈。
+    this.reparseFailures.delete(`${docId}:${page}`);
+    const current = this.status(docId, page);
+    if (current === 'running') return 'running';
+    if (typeof current === 'object' && current.status === 'succeeded') {
+      let set = this.reparseSet.get(docId);
+      if (!set) {
+        set = new Set();
+        this.reparseSet.set(docId, set);
+      }
+      set.add(page);
+    }
+    this.enqueuePinned(docId, page);
     return 'started';
   }
 
@@ -382,7 +453,9 @@ export class ParseTaskManager {
       while (queue.length > 0) {
         const page = queue[0];
         const status = this.store.getStatus(docId, page);
-        if (this.isRunning(docId, page) || status?.status === 'succeeded') {
+        // 重新解析任务（已成功页的重解析标记）不是陈旧条目：不丢弃，照常派发（Issue #9）。
+        const reparsePending = this.reparseSet.get(docId)?.has(page) ?? false;
+        if (!reparsePending && (this.isRunning(docId, page) || status?.status === 'succeeded')) {
           // 失效条目出队丢弃（成功页复用持久化结果；运行中页不该留在队列）。
           queue.shift();
           this.pinned.get(docId)?.delete(page);
@@ -436,14 +509,21 @@ export class ParseTaskManager {
     const dispatchedAt = Date.now();
     const durationKey = `${docId}:${page}`;
     this.dispatchTimes.set(durationKey, dispatchedAt);
-    const task = this.run(docId, page, requestedAt)
+    // 重新解析任务（Issue #9）：派发时确定替换语义（reparseSet 标记在完成时移除，
+    // 供状态端点区分「重新解析中」）。
+    const isReparse = this.reparseSet.get(docId)?.has(page) ?? false;
+    const task = (isReparse ? this.runReparse(docId, page, requestedAt) : this.run(docId, page, requestedAt))
       .catch((err) => {
         console.error(`parse failed (doc=${docId} page=${page}): ${err.message}`);
+        // 重新解析失败不落盘（保留原解析与译文——不覆盖 succeeded 记录）：
+        // 失败原因已由 runReparse 记入内存 reparseFailures，由状态端点反馈。
+        if (isReparse) return null;
         return this.store.saveFailure(docId, page, err, { requestedAt });
       })
       .finally(() => {
         set.delete(page);
         if (set.size === 0) this.running.delete(docId);
+        if (isReparse) this.reparseSet.get(docId)?.delete(page);
         // 转换耗时 = 派发 → succeeded/failed（不含排队等待），滚动样本供动态 pacing。
         const started = this.dispatchTimes.get(durationKey);
         if (started !== undefined) {
@@ -468,10 +548,13 @@ export class ParseTaskManager {
     return task;
   }
 
-  async run(docId, page, requestedAt) {
+  /**
+   * 单页解析公共链路：抽取单页字节流（PageExtractor，整本 PDF 只解析一次并缓存）
+   * → 提交解析服务 → 轮询 → 取结果 → 规范化。run 与 runReparse 共用。
+   */
+  async convertPage(docId, page) {
     const doc = this.library.getDocument(docId);
     if (!doc) throw new DoclingServiceError('document not found');
-
     // 整本 PDF 只解析一次并缓存（PageExtractor）：避免每页全量加载整本 PDF，
     // 与「客户端退出后运行中的页继续跑完」叠加；队列清除不影响已开始任务。
     const { bytes: pageBytes } = await this.extractor.extractPage(docId, page);
@@ -479,20 +562,82 @@ export class ParseTaskManager {
       filename: `page-${page}.pdf`,
       pageNo: page,
     });
+    return { result, pageBytes };
+  }
+
+  /** 解析记录 meta（普通解析与重新解析同构；地址不入盘，审查 B1）。 */
+  buildParseMeta(requestedAt, result, pageBytes) {
+    return {
+      engine: 'docling',
+      // 注意：解析服务地址不入盘、不经接口返回（服务边界，审查 B1）——
+      // 地址属运行时配置，不属于解析成果内容。
+      requestedAt,
+      completedAt: new Date().toISOString(),
+      errors: result.errors,
+      pageContentSha256: crypto.createHash('sha256').update(pageBytes).digest('hex'),
+    };
+  }
+
+  async run(docId, page, requestedAt) {
+    const { result, pageBytes } = await this.convertPage(docId, page);
     await this.store.saveResult(docId, page, {
       parseId: result.parseId,
       blocks: result.blocks,
-      meta: {
-        engine: 'docling',
-        // 注意：解析服务地址不入盘、不经接口返回（服务边界，审查 B1）——
-        // 地址属运行时配置，不属于解析成果内容。
-        requestedAt,
-        completedAt: new Date().toISOString(),
-        errors: result.errors,
-        pageContentSha256: crypto.createHash('sha256').update(pageBytes).digest('hex'),
-      },
+      meta: this.buildParseMeta(requestedAt, result, pageBytes),
     });
     return result;
+  }
+
+  /**
+   * 重新解析（Issue #9 替换语义）。与普通解析同链路（convertPage），差异在保存行为：
+   * - 成功：先原子写新页记录（saveResult 整体替换该页解析），再清除旧 parseId
+   *   绑定的译文文件（translations/<docId>/<oldParseId>.json，与该文件在途写入串行）——
+   *   写顺序保证写失败不丢旧译文；删除失败只记日志（读取按当前 parseId 过滤，
+   *   残留不影响正确性）。解析身份不变（相同内容重解析）时译文仍有效，不清除。
+   * - 失败：不触碰持久化记录（原解析与译文保留），失败原因记入内存
+   *   reparseFailures 由状态端点以 reparseFailed 反馈（不写 failed 记录覆盖 succeeded）。
+   */
+  async runReparse(docId, page, requestedAt) {
+    try {
+      // 替换目标：当前（旧）成功解析的身份（此时记录尚未被替换）。
+      const previous = this.store.getRecord(docId, page);
+      const previousParseId = previous?.status === 'succeeded' ? previous.parseId : null;
+      const { result, pageBytes } = await this.convertPage(docId, page);
+      // ① 先原子写新页记录：整体替换该页解析（新 parseId）。
+      await this.store.saveResult(docId, page, {
+        parseId: result.parseId,
+        blocks: result.blocks,
+        meta: this.buildParseMeta(requestedAt, result, pageBytes),
+      });
+      // ② 再清除旧身份绑定译文（解析身份变化时；与该文件在途写入串行）。
+      if (previousParseId && previousParseId !== result.parseId) {
+        await this.clearBoundTranslations(docId, previousParseId);
+      }
+      this.reparseFailures.delete(`${docId}:${page}`);
+      return result;
+    } catch (err) {
+      // 重新解析失败：保留原解析与译文，失败原因仅内存反馈（重解析失败 ≠ 页解析失败）。
+      this.reparseFailures.set(`${docId}:${page}`, {
+        error: String(err?.message ?? err),
+        failedAt: new Date().toISOString(),
+      });
+      throw err;
+    }
+  }
+
+  /** 清除绑定某次解析的译文文件；失败只记日志（不影响解析替换结果）。 */
+  async clearBoundTranslations(docId, parseId) {
+    if (!this.translations) {
+      console.warn(
+        `translation store unavailable; skip clearing translations (doc=${docId} parseId=${parseId})`,
+      );
+      return;
+    }
+    try {
+      await this.translations.clear(docId, parseId);
+    } catch (err) {
+      console.warn(`clear bound translations failed (doc=${docId} parseId=${parseId}): ${err.message}`);
+    }
   }
 
   /* ---------------- 整本进度（Issue #5） ---------------- */

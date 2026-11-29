@@ -124,11 +124,14 @@ const doclingAdapter = config.doclingUrl
       timeoutMs: Number.isFinite(config.doclingTimeoutMs) ? config.doclingTimeoutMs : 300_000,
     })
   : null;
+// 译文存储：先于解析任务管理器构造（重新解析替换成功后需清除旧 parseId 绑定译文，Issue #9）。
+const translationStore = new TranslationStore(config.dataDir);
 const parseTasks = doclingAdapter
   ? new ParseTaskManager({
       store: parseStore,
       adapter: doclingAdapter,
       library,
+      translations: translationStore,
       concurrency: config.parseConcurrency,
       sweepDelayMs: config.parseSweepDelayMs,
       sweepPacingFactor: config.parseSweepPacingFactor,
@@ -141,7 +144,6 @@ const minimaxTranslator = new MiniMaxTranslator({
   baseUrl: config.minimaxBaseUrl,
   timeoutMs: config.minimaxTimeoutMs,
 });
-const translationStore = new TranslationStore(config.dataDir);
 const app = express();
 app.disable('x-powered-by');
 
@@ -276,13 +278,30 @@ function resolvePageParam(req, res) {
 
 function parseStatusPayload(docId, page) {
   if (parseTasks?.isRunning(docId, page)) {
-    return { page, status: 'running' };
+    const payload = { page, status: 'running' };
+    // 重新解析中（Issue #9）：客户端据此展示「正在重新解析…」。
+    if (parseTasks.isReparse(docId, page)) payload.reparse = true;
+    return payload;
   }
   if (parseTasks?.isQueued(docId, page)) {
     const payload = { page, status: 'queued' };
+    if (parseTasks.isReparse(docId, page)) payload.reparse = true;
     const position = parseTasks.queuePosition(docId, page);
     if (position >= 0) payload.queuePosition = position;
     return payload;
+  }
+  // 重新解析失败（Issue #9）：原解析与译文保留（不落盘失败记录），失败原因仅在
+  // 内存反馈；payload 附带保留的原解析身份供客户端继续展示旧内容。
+  const reparseFailure = parseTasks?.getReparseFailure(docId, page);
+  if (reparseFailure) {
+    return {
+      page,
+      status: 'failed',
+      error: reparseFailure.error,
+      reparseFailed: true,
+      parseId: parseStore.getStatus(docId, page)?.parseId ?? null,
+      updatedAt: reparseFailure.failedAt,
+    };
   }
   // 轻量状态（B1）：单页状态轮询不读内容块，只取状态字段。
   const record = parseStore.getStatus(docId, page);
@@ -330,6 +349,39 @@ app.get('/api/documents/:id/pages/:page/parse', (req, res) => {
   // 状态轮询 = 客户端活动（会话存续，Issue #6）。
   parseTasks?.touch(req.params.id);
   res.json(parseStatusPayload(req.params.id, page));
+});
+
+// 重新解析请求（Issue #9）：对指定页强制重新解析，新结果成功后整体替换该页解析
+// 并清除旧 parseId 绑定的译文；失败保留原解析与译文（状态端点 reparseFailed 反馈）。
+// - 进行中（含排队/运行中的重新解析）：200 不重复启动（同一页不并发两个解析任务）；
+// - 已完成页：202 标记替换语义入队（沿用 #5 调度：置顶 + 并发上限）；
+// - 未开始/失败页：无旧解析可替换，等同显式解析请求（202）；
+// - 未配置解析服务：503。
+app.post('/api/documents/:id/pages/:page/reparse', (req, res, next) => {
+  try {
+    const page = resolvePageParam(req, res);
+    if (page === null) return;
+    if (!doclingAdapter) {
+      return res.status(503).json({ error: 'docling service not configured' });
+    }
+    // 重新解析请求 = 客户端活动（会话存续，Issue #6）。
+    parseTasks.touch(req.params.id);
+    const outcome = parseTasks.startReparse(req.params.id, page);
+    if (outcome === 'running') {
+      return res
+        .status(200)
+        .json({ page, status: 'running', reparse: parseTasks.isReparse(req.params.id, page) });
+    }
+    // started：并发空闲时立即开始；占满时置顶排队（仍为 202 已接受）。
+    const state = parseTasks.stateOf(req.params.id, page);
+    res.status(202).json({
+      page,
+      status: state === 'queued' ? 'queued' : 'running',
+      reparse: parseTasks.isReparse(req.params.id, page),
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // 结果获取（仅成功后可得；按页返回解析身份、结构、文字及可用位置）。
