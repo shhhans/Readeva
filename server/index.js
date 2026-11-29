@@ -22,6 +22,12 @@ import {
   blockSourceKey,
   translationId,
 } from './translations.js';
+import {
+  buildBundle,
+  inspectBundle,
+  applyBundleImport,
+  BundleError,
+} from './bundle.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -155,6 +161,95 @@ const pdfjsRoot = path.join(repoRoot, 'node_modules', 'pdfjs-dist');
 app.use('/vendor/pdfjs/build', express.static(path.join(pdfjsRoot, 'legacy', 'build'), { maxAge: '1d' }));
 app.use('/vendor/pdfjs/cmaps', express.static(path.join(pdfjsRoot, 'cmaps'), { maxAge: '1d' }));
 app.use('/vendor/pdfjs/standard_fonts', express.static(path.join(pdfjsRoot, 'standard_fonts'), { maxAge: '1d' }));
+
+/* ---------------- 成果包导出/导入（Issue #10） ---------------- */
+
+// 成果包含内容块资源（图片 data URI 单页可达近 1MB，整包可达数百 MB）：导入/校验
+// 端点使用独立的大 JSON 限额，且必须先于下方全局 1mb JSON 中间件注册
+//（body-parser 对已解析的请求自动跳过，全局中间件不会重复解析）。
+const bundleJson = express.json({ limit: '512mb' });
+
+function resolveBundleDoc(req, res) {
+  const doc = library.getDocument(req.params.id);
+  if (!doc) {
+    res.status(404).json({ error: 'document not found' });
+    return null;
+  }
+  return doc;
+}
+
+// 导出：GET 返回成果包 JSON（附件下载）。关联一致快照：页解析 + 按 parseId 绑定
+// 的译文 + 阅读位置 + PDF 内容身份 + 格式版本；不含 PDF。
+app.get('/api/documents/:id/bundle', async (req, res, next) => {
+  try {
+    const doc = resolveBundleDoc(req, res);
+    if (!doc) return;
+    parseTasks?.touch(doc.id);
+    const bundle = await buildBundle({ library, parseStore, translationStore, docId: doc.id });
+    const safeName =
+      `${doc.name.replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 120) || 'readeva'}.readeva.json`;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    // RFC 6266：ASCII 回退名 + filename*（保留 UTF-8 文档名）。
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="readeva-bundle-${doc.id.slice(0, 8)}.json"; filename*=UTF-8''${encodeURIComponent(safeName)}`,
+    );
+    res.json(bundle);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 导入前校验（结构 + 内容身份，零写入）：返回冲突页数（已有 vs 缺失），供
+// 三选择（覆盖已有页面 / 仅导入缺失页面 / 取消）。
+app.post('/api/documents/:id/bundle/inspect', bundleJson, async (req, res, next) => {
+  try {
+    const doc = resolveBundleDoc(req, res);
+    if (!doc) return;
+    parseTasks?.touch(doc.id);
+    const { validated, conflictPages, missingPages } = inspectBundle({
+      bundle: req.body,
+      doc,
+      parseStore,
+    });
+    res.json({
+      matched: true,
+      document: { id: doc.id, name: doc.name, pageCount: doc.pageCount },
+      bundle: {
+        formatVersion: validated.formatVersion,
+        exportedAt: validated.exportedAt,
+        documentName: validated.document.name,
+        pageCount: validated.pages.length,
+      },
+      conflicts: { conflictPages, missingPages },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 应用导入：bundle 以原始字节流上传（大包不重复序列化）；mode 放查询参数。
+// mode = overwrite（覆盖已有页面）| missing（仅导入缺失页面）；取消由客户端不发起
+// 本请求实现（校验端点零写入）。写入前重新执行全部校验，错误匹配零写入；
+// 任一页写入成功后恢复包内阅读位置。
+app.post('/api/documents/:id/bundle/import', bundleJson, async (req, res, next) => {
+  try {
+    const doc = resolveBundleDoc(req, res);
+    if (!doc) return;
+    parseTasks?.touch(doc.id);
+    const result = await applyBundleImport({
+      bundle: req.body,
+      doc,
+      parseStore,
+      translationStore,
+      library,
+      mode: req.query.mode,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
 
 app.use('/api', express.json({ limit: '1mb' }));
 
@@ -764,6 +859,11 @@ app.use('/api', (err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (err instanceof InvalidPdfError) {
     return res.status(400).json({ error: err.message });
+  }
+  if (err instanceof BundleError) {
+    const payload = { error: err.message };
+    if (err.code) payload.code = err.code;
+    return res.status(err.status ?? 400).json(payload);
   }
   if (err.type === 'entity.parse.failed' || err.type === 'entity.too.large') {
     return res.status(err.statusCode ?? 400).json({ error: err.message });

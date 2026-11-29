@@ -712,3 +712,9 @@ dialog input {
 .hint { color: var(--muted); font-size: 12px; }
 
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ---------------- 成果包导出/导入（Issue #10） ---------------- */
+
+#bundle-conflict-summary { margin: 0 0 8px; }
+#bundle-dialog .dialog-actions { margin-top: 14px; }
+#bundle-dialog .hint { margin: 0 0 4px; }

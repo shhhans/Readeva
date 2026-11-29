@@ -134,3 +134,48 @@ export function requestDeleteTranslation(id, page, { parseId, source, targetLang
     body: JSON.stringify({ parseId, source, targetLanguage }),
   });
 }
+
+/* ---------------- 成果包导出/导入（Issue #10） ---------------- */
+
+/**
+ * 导出成果包：返回 Blob（服务端 Content-Disposition 附件，浏览器另存为下载）。
+ */
+export async function exportBundle(id) {
+  const response = await fetch(`${getServiceBase()}/api/documents/${id}/bundle`);
+  if (!response.ok) {
+    let detail = `${response.status}`;
+    try {
+      const body = await response.json();
+      if (body?.error) detail = body.error;
+    } catch {
+      /* 非 JSON 响应时使用状态码 */
+    }
+    const err = new Error(`导出失败（${detail}）`);
+    err.status = response.status;
+    throw err;
+  }
+  return response.blob();
+}
+
+/**
+ * 导入前校验（服务端零写入）：返回冲突页数（已有 vs 缺失）。
+ * 400 成果包结构无效 / 409 与当前文档内容身份不匹配（错误对象携带 status）。
+ * 成果包以原始字节流上传（content-type: application/json，服务端流式解析）。
+ */
+export function inspectBundle(id, file) {
+  return request(`/api/documents/${id}/bundle/inspect`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: file,
+  });
+}
+
+/** 应用导入：mode = 'overwrite'（覆盖已有页面）| 'missing'（仅导入缺失页面）。 */
+export function importBundle(id, file, mode) {
+  const query = new URLSearchParams({ mode });
+  return request(`/api/documents/${id}/bundle/import?${query.toString()}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: file,
+  });
+}
