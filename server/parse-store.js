@@ -236,6 +236,33 @@ export class ParseStore {
     return record;
   }
 
+  /**
+   * 导入页解析记录（Issue #10 成果包导入）：以包内携带的 parseId/blocks/meta 原样
+   * 落盘（parseId 不重算——按 blocks 重算会因序列化差异漂移，导致译文绑定错位）。
+   * 走与 saveResult 相同的原子写 + 状态索引更新路径。
+   */
+  async importResult(docId, page, { parseId, blocks, meta, updatedAt }) {
+    this.ensureDocDir(docId);
+    const record = {
+      schemaVersion: PARSE_SCHEMA_VERSION,
+      documentId: docId,
+      page,
+      status: 'succeeded',
+      parseId,
+      blocks,
+      meta: meta ?? null,
+      updatedAt: updatedAt ?? new Date().toISOString(),
+    };
+    await writeFileAtomic(this.pageFile(docId, page), JSON.stringify(record, null, 2));
+    await this.indexStatus(docId, page, {
+      status: 'succeeded',
+      parseId,
+      error: null,
+      updatedAt: record.updatedAt,
+    });
+    return record;
+  }
+
   async saveFailure(docId, page, error, { requestedAt } = {}) {
     this.ensureDocDir(docId);
     const record = {

@@ -8,6 +8,9 @@ import {
   getServiceBase,
   setServiceBase,
   updateReadingPosition,
+  exportBundle,
+  inspectBundle,
+  importBundle,
 } from './api.js';
 import { PdfViewer } from './pdf-viewer.js';
 import { ParsePanel } from './parse-panel.js';
@@ -23,6 +26,8 @@ const state = {
   // 阅读器就绪信号：渲染就绪前的操作会等待后执行。
   ready: Promise.resolve(),
   parsePanel: null,
+  // 成果包导入目标文档（书库行「导入成果包」点击时设置；Issue #10）。
+  bundleImportDocId: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -109,13 +114,35 @@ async function refreshLibrary() {
       : '–';
 
     const actionTd = document.createElement('td');
+    actionTd.className = 'doc-actions';
     const openButton = document.createElement('button');
     openButton.type = 'button';
     openButton.textContent = '打开';
     openButton.addEventListener('click', () => {
       window.location.hash = `#/read/${doc.id}`;
     });
-    actionTd.append(openButton);
+    // 成果包文档级入口（Issue #10，方案 2）：导出直接下载；导入经文件选择 →
+    // 服务端校验 → 冲突对话框三选择。
+    const bundleExportButton = document.createElement('button');
+    bundleExportButton.type = 'button';
+    bundleExportButton.textContent = '导出成果包';
+    bundleExportButton.dataset.bundleExport = '';
+    bundleExportButton.dataset.docId = doc.id;
+    bundleExportButton.title = '导出解析、绑定译文、相关资源与阅读位置（不含 PDF）';
+    bundleExportButton.addEventListener('click', () => {
+      handleBundleExport(doc).catch((err) => console.warn('导出成果包失败', err));
+    });
+    const bundleImportButton = document.createElement('button');
+    bundleImportButton.type = 'button';
+    bundleImportButton.textContent = '导入成果包';
+    bundleImportButton.dataset.bundleImport = '';
+    bundleImportButton.dataset.docId = doc.id;
+    bundleImportButton.title = '导入成果包：校验内容身份与结构后选择覆盖已有页面 / 仅导入缺失页面 / 取消';
+    bundleImportButton.addEventListener('click', () => {
+      state.bundleImportDocId = doc.id;
+      $('#bundle-import-input').click();
+    });
+    actionTd.append(openButton, bundleExportButton, bundleImportButton);
 
     tr.append(nameTd, pagesTd, sizeTd, identityTd, lastReadTd, actionTd);
     rows.append(tr);
@@ -149,6 +176,145 @@ $('#import-input').addEventListener('change', (event) => {
   const files = [...event.target.files];
   event.target.value = '';
   handleImport(files);
+});
+
+/* ---------------- 成果包导出/导入（Issue #10） ---------------- */
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  // 延迟回收：立即 revoke 可能取消尚未开始的下载。
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+function sanitizeFilename(name) {
+  return (name ?? '').replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 120) || 'readeva';
+}
+
+async function handleBundleExport(doc) {
+  if (!doc?.id) return;
+  const status = $('#bundle-status');
+  const button = document.querySelector(`button[data-bundle-export][data-doc-id="${doc.id}"]`);
+  try {
+    if (button) button.disabled = true;
+    showStatus(status, `正在导出「${doc.name}」的成果包…`);
+    const blob = await exportBundle(doc.id);
+    const bundle = JSON.parse(await blob.text());
+    const translations = (bundle.pages ?? []).reduce(
+      (count, page) => count + (page.translations?.length ?? 0),
+      0,
+    );
+    downloadBlob(
+      blob,
+      `${sanitizeFilename(bundle.document?.name)}.readeva.json`,
+    );
+    showStatus(
+      status,
+      `成果包已导出：${bundle.pages?.length ?? 0} 页解析、${translations} 条译文、阅读位置第 ${bundle.readingPosition?.page ?? 1} 页（不含 PDF）。`,
+    );
+  } catch (err) {
+    showStatus(status, `导出失败：${err.message}`);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+const bundleDialog = $('#bundle-dialog');
+let pendingBundleFile = null;
+
+function openBundleDialog({ message = null, conflictSummary = null } = {}) {
+  const messageEl = $('#bundle-dialog-message');
+  if (message) {
+    messageEl.textContent = message;
+    messageEl.hidden = false;
+  } else {
+    messageEl.hidden = true;
+  }
+  const conflict = conflictSummary !== null;
+  $('#bundle-conflict-view').hidden = !conflict;
+  $('#bundle-error-actions').hidden = conflict;
+  if (conflict) $('#bundle-conflict-summary').textContent = conflictSummary;
+  bundleDialog.showModal();
+}
+
+async function handleBundleFile(file) {
+  const status = $('#bundle-status');
+  const targetDocId = state.bundleImportDocId;
+  if (!file || !targetDocId) return;
+  showStatus(status, '正在校验成果包…');
+  let preview;
+  try {
+    preview = await inspectBundle(targetDocId, file);
+  } catch (err) {
+    showStatus(status, '');
+    openBundleDialog({
+      message: err.status === 409 ? `导入已取消：${err.message}` : `导入已取消：成果包格式无效——${err.message}`,
+    });
+    return;
+  }
+  pendingBundleFile = file;
+  showStatus(status, '');
+  const { conflicts, bundle } = preview;
+  const bundleName = bundle.documentName ? `（${bundle.documentName}）` : '';
+  openBundleDialog({
+    conflictSummary:
+      `成果包${bundleName}与目标文档内容身份匹配，包内 ${bundle.pageCount} 页解析成果。` +
+      `冲突（已有解析成果）页数：${conflicts.conflictPages.length}；缺失页数：${conflicts.missingPages.length}。`,
+  });
+}
+
+async function applyBundleImport(mode) {
+  const file = pendingBundleFile;
+  const targetDocId = state.bundleImportDocId;
+  pendingBundleFile = null;
+  state.bundleImportDocId = null;
+  const status = $('#bundle-status');
+  if (!file || !targetDocId) return;
+  showStatus(status, '正在导入成果包…');
+  try {
+    const result = await importBundle(targetDocId, file, mode);
+    if (!result.writtenPages.length) {
+      showStatus(status, '没有需要导入的页面，未做任何修改。');
+      return;
+    }
+    const restored = result.readingPosition
+      ? `，阅读位置已恢复（第 ${result.readingPosition.page} 页）`
+      : '';
+    showStatus(
+      status,
+      `导入完成：写入 ${result.writtenPages.length} 页（覆盖已有 ${result.replacedPages.length}、补缺 ${result.addedPages.length}），` +
+        `译文 ${result.translationsWritten} 条${restored}。`,
+    );
+    // 书库刷新：阅读位置恢复后「上次阅读」列同步（成果重开后直接取回）。
+    await refreshLibrary();
+  } catch (err) {
+    showStatus(status, `导入失败：${err.message}`);
+  }
+}
+
+bundleDialog.addEventListener('close', () => {
+  const choice = bundleDialog.returnValue;
+  if ((choice === 'overwrite' || choice === 'missing') && pendingBundleFile) {
+    applyBundleImport(choice);
+  } else {
+    // 取消/关闭：未发送任何导入请求，本地零写入。
+    pendingBundleFile = null;
+    state.bundleImportDocId = null;
+  }
+});
+
+$('#bundle-import-input').addEventListener('change', (event) => {
+  const file = event.target.files[0] ?? null;
+  event.target.value = '';
+  handleBundleFile(file).catch((err) => {
+    console.warn('校验成果包失败', err);
+    showStatus($('#bundle-status'), `校验失败：${err.message}`);
+  });
 });
 
 /* 服务设置 */

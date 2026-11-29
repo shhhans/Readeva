@@ -15,10 +15,13 @@
         <span class="spacer"></span>
         <label class="button primary" for="import-input">导入 PDF</label>
         <input id="import-input" type="file" accept="application/pdf,.pdf" multiple hidden />
+        <input id="bundle-import-input" type="file" accept="application/json,.json" hidden />
         <button id="settings-button" type="button">服务设置</button>
       </header>
       <main class="library-main">
         <p id="import-status" class="status" hidden></p>
+        <!-- 成果包导出/导入反馈（Issue #10，书库入口）。 -->
+        <p id="bundle-status" class="status" hidden></p>
         <div id="library-empty" class="empty" hidden>
           书库为空：点击「导入 PDF」添加有文字层的 PDF 文档。
         </div>
@@ -47,6 +50,27 @@
           <div class="dialog-actions">
             <button value="cancel" type="submit">取消</button>
             <button value="save" id="settings-save" type="submit">保存</button>
+          </div>
+        </form>
+      </dialog>
+      <!-- 成果包导入对话框（Issue #10，书库入口）：服务端校验结构与内容身份（零写入）后显示
+           冲突页数，用户三选择：覆盖已有页面 / 仅导入缺失页面 / 取消（零写入）。 -->
+      <dialog id="bundle-dialog">
+        <form method="dialog">
+          <h2>导入成果包</h2>
+          <p id="bundle-dialog-message" class="status" hidden></p>
+          <div id="bundle-conflict-view" hidden>
+            <p id="bundle-conflict-summary"></p>
+            <p class="hint">冲突页 = 本地已有解析成果的页（覆盖模式整体替换其解析与绑定译文）；
+              缺失页 = 本地尚无解析成果的页。取消则不写入任何成果。</p>
+            <div class="dialog-actions">
+              <button value="cancel" type="submit">取消</button>
+              <button value="missing" type="submit">仅导入缺失页面</button>
+              <button value="overwrite" type="submit">覆盖已有页面</button>
+            </div>
+          </div>
+          <div id="bundle-error-actions" class="dialog-actions" hidden>
+            <button value="cancel" type="submit">关闭</button>
           </div>
         </form>
       </dialog>

@@ -70,6 +70,9 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 | POST | `/api/documents/:id/pages/:page/translations` | **翻译请求**（Issue #8，选文/内容块 → 译文）：`{ parseId, source: { kind: 'block', blockId } \| { kind: 'selection', text }, targetLanguage? }`；200 `{ reused: true }` 已有译文直接复用；201 `{ reused: false }` 新翻译完成并自动保存；409 parseId 与当前页解析不一致（含解析替换期间的在途响应——不写入新解析）；400 非法参数（缺 parseId/来源、选文超长、块不存在或无文本）；404 未知文档；503 未配置密钥；502 翻译失败（失败不写入任何译文） |
 | GET | `/api/documents/:id/pages/:page/translations` | **取回当前页解析绑定的全部译文**（Issue #8）：`{ page, parseId, translations[] }`；译文按 parseId 读取——页解析被替换后旧译文不再出现；未解析/解析失败时 `{ parseId: null, translations: [] }` |
 | DELETE | `/api/documents/:id/pages/:page/translations` | **删除译文**（Issue #8，与 POST 同键）：body `{ parseId, source, targetLanguage? }` → 200 `{ deleted: true }` 删除并落盘（同文件串行链，只移除单条条目不改存储结构）；404 未知来源；409 parseId 不一致；400 非法参数；404 未知文档 |
+| GET | `/api/documents/:id/bundle` | **成果包导出**（Issue #10）：关联一致快照（已完成页解析 + 按 parseId 绑定译文 + 阅读位置 + PDF 内容身份 + 格式版本，不含 PDF），`Content-Disposition` 附件下载；未知文档 404 |
+| POST | `/api/documents/:id/bundle/inspect` | **成果包导入前校验**（Issue #10，零写入）：body = 成果包 JSON（大限额独立解析器）；校验结构（kind/formatVersion/页记录/译文条目）与内容身份（与目标文档 SHA-256 一致）；200 `{ matched, document, bundle, conflicts: { conflictPages, missingPages } }`；400 结构无效（含未知/更高格式版本）；409 内容身份不符（错误匹配零写入） |
+| POST | `/api/documents/:id/bundle/import?mode=…` | **应用导入**（Issue #10）：bundle 以原始字节流上传（大包不重复序列化）；`mode=overwrite` 覆盖已有页面（页解析+绑定译文整体替换，旧 parseId 绑定译文随替换清除）/ `mode=missing` 仅导入缺失页面；写入前重新全部校验（错误匹配零写入）；任一页写入成功后恢复包内阅读位置；200 `{ mode, writtenPages, replacedPages, addedPages, skippedPages, translationsWritten, readingPosition }` |
 
 错误返回 `{ error }`；非 PDF 导入返回 400；未知文档返回 404；非法页码返回 400。
 
@@ -150,8 +153,18 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 - **迟到响应防护（与 #8 防污染叠加）**：翻译请求时 + 落盘前双重校验 parseId 与当前页解析一致——重新解析替换后的旧翻译响应一律 409 丢弃、零写入；串行写链保证「校验时旧身份仍有效」的响应先落盘、随后被替换清除，不会残留孤儿文件。
 - **前端同步**（`web/parse-panel.js` / `web/translator.js`）：新解析成功前旧内容持续展示（不闪烁）；重解析期间状态条目「正在重新解析…/重新解析排队中…」（`reparse` 标记）；成功后按新 parseId 重拉内容，Translator 检测同页解析身份变化即作废在途请求、清空旧译文卡片（新解析译文空态，可重新翻译）；失败后状态条目展示原因与「重试重新解析」，旧内容与旧译文卡片保留。
 
+## 成果包导出、导入与冲突处理（Issue #10）
+
+成果包 = 关联一致的成果快照（`server/bundle.js`）：已完成页的页解析（含内容块与资源）、按「页记录 parseId」绑定的译文、阅读位置、PDF 内容身份（sha256）与格式版本（`formatVersion: 1`）；不包含 PDF。文档名只是元数据，身份沿用内容身份。
+
+- **导出快照一致性**：单页快照三步——① 读页记录确定 parseId → ② 按该 parseId 读绑定译文文件（**不扫 translations/ 目录**：#9 讨论过的残留文件不进包）→ ③ 复核页记录 parseId 未被并发替换；被替换则重取（有限次），仍不稳定以最后一次「页记录 + 按其 parseId 读取的译文」为准并标注 `stale`。后台解析/翻译写入期间导出不产生错配成果（页记录与译文彼此关联一致）。
+- **导入校验先行**：结构校验（kind、formatVersion——未知/更高版本拒绝、页记录 parseId 与 parse.parseId 一致、译文条目 id 与来源/语言一致、无重复页/重复译文）→ 内容身份校验（目标文档存在且 sha256 与包内一致，不符 409）→ 冲突盘点（已有 vs 缺失页，包内页码超出文档页数 400）。全部校验在任何写入之前完成——错误匹配零写入。
+- **parseId 以包内携带值为准**：导入不按 blocks 重算 sha256（JSON 序列化差异会造成身份漂移，导致译文绑定错位）；页记录以包内 parseId/blocks/meta 原样落盘（`ParseStore.importResult`，与 `saveResult` 相同的原子写 + 状态索引更新路径）。
+- **三选择写入语义**：覆盖 = 页解析 + 绑定译文整体替换（该 parseId 译文文件先清空再写入包内译文；被替换的本地旧 parseId 绑定译文随替换清除，与 #9 替换语义一致：先写新记录后清旧译文、清除失败仅记日志）；仅补缺 = 只写本地尚无解析成果的页（不触碰已有页的解析与译文）；取消 = 零写入（校验端点本身零写入，取消即不发起应用请求）。写入复用既有原子写与译文串行链，与运行时解析/翻译保存并发安全（串行链内合并，不丢条目）。
+- **恢复口径**：资源随内容块（图片 data URI）恢复；任一页写入成功即恢复包内阅读位置（`library.setProgress`，快照恢复语义覆盖本地当前值）；取消或零写入（仅补缺且无缺失）时不动本地位置。
+- **前端**（`web/index.html` / `web/app.js`，方案 2：书库视图文档级入口）：书库行操作「导出成果包」（fetch → Blob 附件下载，`#bundle-status` 状态行汇总）与「导入成果包」（行按钮 → 原生文件选择 → inspect → 对话框展示冲突页数与三按钮 → 应用后刷新书库，「上次阅读」列同步；重开会话从服务端取回恢复的位置）；阅读视图工具条保持纯阅读控制（翻页/页码/缩放），不提供导出/导入入口。
+
 ## 后续扩展边界（本任务不实现）
 
 - **客户端退出宽限期与重连重新调度（Issue #6）**：客户端退出/连接失效后完成已开始页并清除未开始排队、重连取回结果并重新调度；调度与持久化基础已在本任务就位。
-- **成果包导入导出**：成果包可从 `parses/` + `translations/` + `progress/` + 文档身份组成一致快照；页替换成功后旧绑定译文的清理/隔离已由 Issue #9 交付（旧 parseId 译文文件随替换真删）。
 - **翻译语言扩展**：首版默认中文，接口已携带 `targetLanguage`（跨语言共存已支持），多语言切换入口属后续任务。

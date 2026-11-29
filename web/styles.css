@@ -64,6 +64,10 @@ button:hover, .button:hover { border-color: var(--accent); color: var(--accent);
 
 .library-main { padding: 16px 20px; overflow: auto; flex: 1; }
 
+/* 成果包文档级入口（Issue #10）：行内三按钮，窄窗口随表格横向滚动不换行。 */
+.doc-actions { display: flex; gap: 6px; white-space: nowrap; }
+.doc-actions button { padding: 4px 10px; font-size: 12px; }
+
 .status {
   margin: 0 0 12px;
   padding: 8px 12px;
@@ -712,3 +716,9 @@ dialog input {
 .hint { color: var(--muted); font-size: 12px; }
 
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ---------------- 成果包导出/导入（Issue #10） ---------------- */
+
+#bundle-conflict-summary { margin: 0 0 8px; }
+#bundle-dialog .dialog-actions { margin-top: 14px; }
+#bundle-dialog .hint { margin: 0 0 4px; }
