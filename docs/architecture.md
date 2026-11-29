@@ -24,7 +24,7 @@
 - 文档名只是元数据：改名再导入仍返回同一文档（`created: false`）。
 - 阅读位置按文档保存在 `progress/<sha256>.json`，变化后立即原子写入；服务端为真源，客户端打开文档时从服务取回恢复。
 - **页解析（Issue #3）按「文档身份 + 页码」保存在 `parses/<sha256>/page-N.json`**：记录解析身份（`parseId`，对内容块做 SHA-256，内容不变则身份不变）、按阅读顺序的内容块（结构、文字、资源、可用位置）及元信息/失败原因；服务重启后直接取回，不重新解析。
-- **译文（Issue #8）按「文档身份 + 页解析身份」保存在 `translations/<sha256>/<parseId>.json`**：每条译文绑定来源（块 id 或归一化选文 sha256）与目标语言；翻译完成自动持久保存（事务式：成功才写入），服务重启后直接取回；页解析被替换（新 parseId）后旧译文不再出现在查询结果里。
+- **译文（Issue #8）按「文档身份 + 页解析身份」保存在 `translations/<sha256>/<parseId>.json`**：每条译文绑定来源（块 id 或归一化选文 sha256）与目标语言；翻译完成自动持久保存（事务式：成功才写入），服务重启后直接取回；页解析被替换（新 parseId）后旧译文不再出现在查询结果里，**旧 parseId 的译文文件由重新解析的替换流程真删（Issue #9）**。
 
 JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename 可能因文件句柄冲突抛 EPERM/EBUSY，实现中带有限重试（`server/fs-utils.js`）。
 
@@ -59,7 +59,8 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 | PUT | `/api/documents/:id/progress` | 保存阅读位置；页码按 PDF 页数钳制，缩放钳制到 [0.25, 5] |
 | GET | `/api/parse/service` | 解析服务可用性 `{ configured, engine }`（不含地址/密钥） |
 | POST | `/api/documents/:id/pages/:page/parse` | **页解析请求**（幂等，兼作失败页显式重试）：未开始 → 202 后台解析；并发占满 → 202 `{status:"queued"}` 排队且置于队首；进行中 → 200；已完成 → 200 `{ reused: true }` 复用不重新解析；未配置解析服务 → 503 |
-| GET | `/api/documents/:id/pages/:page/parse` | **任务状态**：`idle`（未开始）/ `queued`（已接受、队列中）/ `running`（已开始）/ `succeeded`（含 `parseId`）/ `failed`（含 `error`） |
+| POST | `/api/documents/:id/pages/:page/reparse` | **重新解析请求**（Issue #9，强制重解析含已完成页）：已完成页 → 202 替换语义入队（成功后整体替换该页解析并清除旧绑定译文；失败保留原解析与译文，状态端点 `reparseFailed` 反馈）；未开始/失败页 → 等同显式解析请求 202；进行中 → 200 不重复启动；响应带 `reparse` 标记（替换语义是否生效）；并发占满时置顶排队（沿用 #5 调度）；未配置解析服务 → 503 |
+| GET | `/api/documents/:id/pages/:page/parse` | **任务状态**：`idle`（未开始）/ `queued`（已接受、队列中）/ `running`（已开始）/ `succeeded`（含 `parseId`）/ `failed`（含 `error`）；排队/进行中带 `reparse: true` 表示重新解析任务（Issue #9）；重新解析失败 → `failed` + `reparseFailed: true` + 保留的原 `parseId`（内存反馈，不落盘失败记录） |
 | GET | `/api/documents/:id/pages/:page/parse/result` | **结果获取**：按页返回 `{ parse: { parseId, blocks, meta } }`；仅成功后可得，否则 404 |
 | PUT | `/api/documents/:id/reading-position` | **阅读页优先级更新**（Issue #5）：`{ page }` → 服务端按「当前页及后续页优先，其余降级」重排未开始任务（显式请求置顶的页不降级），返回调度后的整本进度快照；未配置解析服务时 `{ scheduled: false }` |
 | GET | `/api/documents/:id/parse/progress` | **整本解析进度**（Issue #5）：逐页状态（idle/queued/running/succeeded/failed + `queuePosition` + 失败原因）+ 计数（succeeded/failed/running/queued/idle、total）；基于轻量状态索引构建（B1：不逐轮读盘解析内容块），服务重启后进度不丢。**进度轮询同时作为客户端会话心跳**（Issue #6） |
@@ -139,8 +140,18 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 - **删除译文**：已保存（done）译文卡片提供「删除」按钮（主动触发，无确认）→ DELETE 接口（与 POST 同键）→ 成功后就地移除、重开不再恢复；失败就地提示（不刷新整页，可重试）；删除与保存共用同文件串行链，落盘一致（只移除单条条目，不改存储结构/文件粒度）。
 - **边界**：翻译请求/取回同时作为客户端会话心跳（同 #6 语义）；未配置密钥时 503 + 界面明确提示「设置 MINIMAX_API_KEY 后重启服务」，阅读与查词不受影响；超长选文（>20000 字符）400。
 
+## 重新解析与安全替换（Issue #9）
+
+解析完成页可在右侧面板发起重新解析（`POST /api/documents/:id/pages/:page/reparse`，入口在内容列表内联状态条目「重新解析」按钮），交付「用户请求 → 服务替换 → 存储一致 → 界面同步」贯通的可演示行为。首版每页仅保留当前解析结果（替换即覆盖，无历史版本）：
+
+- **调度沿用 #5**：`startReparse` 复用显式解析请求的置顶入队路径（`enqueuePinned`）——同一页不并发两个解析任务（复用 `start()` 幂等语义，不绕过 running 检查）；并发占满时置顶排队（`reparse: true` + `queuePosition`）；阅读位置重排不清除重新解析任务（`reparseSet` 标记保护）；客户端退出宽限期清除尚未开始的重解析任务（运行中的不取消，与「完成已开始页」同语义）。未开始/失败页的 reparse 无旧解析可替换，等同显式解析请求。
+- **成功替换（两步写入，顺序固定）**：① 先原子写新页记录（`saveResult` 整体替换 `parses/<docId>/page-N.json`，新 parseId）；② 再清除旧 parseId 绑定的译文文件 `translations/<docId>/<旧parseId>.json`——`TranslationStore.clear` 进入该文件的串行写链后真删，替换前已入链的旧译文保存先执行、随后整体清除（「替换即清除」不被并发写打破）；删除失败仅记日志（读取按当前 parseId 过滤，残留不影响正确性）。**解析身份不变**（相同内容重解析，parseId 由内容块 sha256 决定）时译文仍然有效，不清除——译文与 parseId 绑定的复用语义保持。
+- **失败保留**：重解析失败不触碰持久化记录（不调 `saveFailure`——那是首次解析失败路径，会把 succeeded 记录改写为 failed，违反「失败保留原成果」）；失败原因记入内存 `reparseFailures`，状态端点反馈 `failed` + `reparseFailed: true` + 保留的原 `parseId`（重启即消失，下一轮重解析请求重置）。结果/译文接口与落盘文件全部不变，可就地重试（重试成功后走替换链路）。
+- **迟到响应防护（与 #8 防污染叠加）**：翻译请求时 + 落盘前双重校验 parseId 与当前页解析一致——重新解析替换后的旧翻译响应一律 409 丢弃、零写入；串行写链保证「校验时旧身份仍有效」的响应先落盘、随后被替换清除，不会残留孤儿文件。
+- **前端同步**（`web/parse-panel.js` / `web/translator.js`）：新解析成功前旧内容持续展示（不闪烁）；重解析期间状态条目「正在重新解析…/重新解析排队中…」（`reparse` 标记）；成功后按新 parseId 重拉内容，Translator 检测同页解析身份变化即作废在途请求、清空旧译文卡片（新解析译文空态，可重新翻译）；失败后状态条目展示原因与「重试重新解析」，旧内容与旧译文卡片保留。
+
 ## 后续扩展边界（本任务不实现）
 
 - **客户端退出宽限期与重连重新调度（Issue #6）**：客户端退出/连接失效后完成已开始页并清除未开始排队、重连取回结果并重新调度；调度与持久化基础已在本任务就位。
-- **成果包导入导出**：成果包可从 `parses/` + `translations/` + `progress/` + 文档身份组成一致快照；页替换成功后旧绑定译文的清理/隔离（Issue #9 替换任务）。
+- **成果包导入导出**：成果包可从 `parses/` + `translations/` + `progress/` + 文档身份组成一致快照；页替换成功后旧绑定译文的清理/隔离已由 Issue #9 交付（旧 parseId 译文文件随替换真删）。
 - **翻译语言扩展**：首版默认中文，接口已携带 `targetLanguage`（跨语言共存已支持），多语言切换入口属后续任务。

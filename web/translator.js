@@ -77,6 +77,8 @@ export class Translator {
     this.docId = null;
     this.page = null;
     this.parseId = null;
+    /** 最近一次绑定的解析身份：同页重新解析（身份变化）时据此作废旧译文视图（Issue #9）。 */
+    this.lastBoundParseId = null;
     /** 页面/文档切换代数：翻页后旧请求的响应作废。 */
     this.generation = 0;
     /** 已保存译文取回的版本号：仅采纳最后一次取回的响应。 */
@@ -101,6 +103,7 @@ export class Translator {
     this.docId = null;
     this.page = null;
     this.parseId = null;
+    this.lastBoundParseId = null;
     this.toolbar.hidden = true;
   }
 
@@ -133,13 +136,24 @@ export class Translator {
       this.docId = docId;
       this.page = page;
       this.parseId = null;
+      this.lastBoundParseId = null;
     }
     if (!detail.parseId) {
       // 内容清空（未解析/加载中）：等待下一次渲染事件。
       this.parseId = null;
       return;
     }
+    // 同页解析身份变化（Issue #9 重新解析替换）：旧解析的译文绑定随替换失效——
+    // 作废在途请求、清空旧译文卡片（新解析以空态呈现，可重新翻译）。
+    const replaced = this.lastBoundParseId !== null && detail.parseId !== this.lastBoundParseId;
     this.parseId = detail.parseId;
+    this.lastBoundParseId = detail.parseId;
+    if (replaced) {
+      this.generation += 1;
+      this.fetchToken += 1;
+      this.pending.clear();
+      this.blocksEl.querySelectorAll('.block-translation').forEach((el) => el.remove());
+    }
     this.syncSavedTranslations();
   }
 

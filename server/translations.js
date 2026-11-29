@@ -38,7 +38,8 @@ export function translationId(sourceKey, targetLanguage) {
  *
  * - 落盘路径 `translations/<docId>/<parseId>.json`：一个 parseId 一个文件，
  *   译文与解析身份天然绑定；页解析被替换（新 parseId）后旧译文不会出现在
- *   新解析的查询结果里（GET 只按当前 parseId 读取）。
+ *   新解析的查询结果里（GET 只按当前 parseId 读取），旧文件由重新解析的
+ *   替换流程经 `clear` 真删（Issue #9）。
  * - 每条译文绑定：documentId、parseId、来源（块 id 或归一化选文文本的
  *   sha256 sourceKey）、目标语言；同键（同来源同语言）覆盖更新，跨语言共存。
  * - 服务重启后直接从磁盘取回（客户端重开恢复），不重新翻译。
@@ -133,5 +134,23 @@ export class TranslationStore {
     delete translations[id];
     await writeFileAtomic(file, JSON.stringify(record, null, 2));
     return removed;
+  }
+
+  /**
+   * 清除绑定某次解析的全部译文（Issue #9 重新解析替换语义）：删除
+   * `translations/<docId>/<parseId>.json` 整个文件。与该文件上的在途保存/删除
+   * 共用同一条串行链——替换完成时已入链的旧译文保存先执行、随后整体清除，
+   * 「替换即清除」不被并发写打破。文件不存在（已清除/从未翻译）时静默完成。
+   */
+  clear(docId, parseId) {
+    const file = this.fileFor(docId, parseId);
+    const chain = this.saveChains.get(file) ?? Promise.resolve();
+    const next = chain.then(() => this._clearNow(file));
+    this.saveChains.set(file, next.catch(() => {}));
+    return next;
+  }
+
+  async _clearNow(file) {
+    await fs.promises.rm(file, { force: true });
   }
 }

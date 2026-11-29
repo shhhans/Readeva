@@ -4,6 +4,7 @@ import {
   fetchParseResult,
   fetchParseProgress,
   requestPageParse,
+  requestPageReparse,
   updateReadingPosition,
 } from './api.js';
 
@@ -65,60 +66,86 @@ export class ParsePanel {
   /* ---------------- 内联状态（内容列表内） ---------------- */
 
   /**
-   * 渲染当前页的状态条目：徽标 + 说明 +（失败时）显式重试按钮。
+   * 渲染当前页的状态条目：徽标 + 说明 +（失败时）显式重试按钮 +（已完成时）
+   * 重新解析入口（Issue #9：新结果成功后替换当前解析并清除其绑定译文）。
    * 状态条目位于内容列表顶部，与内容块同属一个滚动区。
    */
-  renderState(status, error = '') {
+  renderState(status, error = '', { reparse = false, reparseFailed = false } = {}) {
     this.stateEl.replaceChildren();
     if (!status) return;
     const entry = document.createElement('div');
     entry.className = `parse-entry parse-entry-${status}`;
     entry.dataset.pageStatus = status;
+    if (reparse) entry.dataset.reparse = 'true';
+    if (reparseFailed) entry.dataset.reparseFailed = 'true';
     const badge = document.createElement('span');
     badge.className = 'parse-entry-badge';
     badge.textContent = STATE_LABELS[status] ?? status;
     const text = document.createElement('span');
     text.className = 'parse-entry-text';
-    text.textContent = this.stateText(status, error);
+    text.textContent = this.stateText(status, error, { reparse, reparseFailed });
     entry.append(badge, text);
     if (status === 'failed') {
       const retry = document.createElement('button');
       retry.type = 'button';
       retry.className = 'parse-entry-retry';
-      retry.textContent = '重试解析';
+      retry.textContent = reparseFailed ? '重试重新解析' : '重试解析';
+      retry.title = reparseFailed
+        ? '重新解析此页：新结果成功后替换当前解析并清除其绑定译文'
+        : '重新发起此页解析';
       retry.addEventListener('click', () => {
-        this.startParse().catch(() => {});
+        const action = reparseFailed ? this.startReparse() : this.startParse();
+        action.catch(() => {});
       });
       entry.append(retry);
+    }
+    if (status === 'succeeded') {
+      const reparseButton = document.createElement('button');
+      reparseButton.type = 'button';
+      reparseButton.className = 'parse-entry-reparse';
+      reparseButton.textContent = '重新解析';
+      reparseButton.title =
+        '重新解析此页：新结果成功后替换当前解析并清除其绑定译文；失败保留原成果';
+      reparseButton.addEventListener('click', () => {
+        this.startReparse().catch(() => {});
+      });
+      entry.append(reparseButton);
     }
     this.stateEl.append(entry);
   }
 
-  /** 状态条目的说明文案（页码来自当前页）。 */
-  stateText(status, error) {
+  /** 状态条目的说明文案（页码来自当前页；重新解析语义见 Issue #9）。 */
+  stateText(status, error, { reparse = false, reparseFailed = false } = {}) {
     const page = this.page ?? '?';
     switch (status) {
       case 'idle':
         return `第 ${page} 页尚未开始解析`;
       case 'queued':
-        return `第 ${page} 页排队等待解析…`;
+        return reparse
+          ? `第 ${page} 页重新解析排队中…`
+          : `第 ${page} 页排队等待解析…`;
       case 'running':
-        return `第 ${page} 页正在解析…`;
+        return reparse
+          ? `第 ${page} 页正在重新解析…`
+          : `第 ${page} 页正在解析…`;
       case 'succeeded':
         return `第 ${page} 页解析完成`;
       case 'failed':
-        return `第 ${page} 页解析失败：${error || '原因未知'}`;
+        return reparseFailed
+          ? `第 ${page} 页重新解析失败（已保留原解析与译文）：${error || '原因未知'}`
+          : `第 ${page} 页解析失败：${error || '原因未知'}`;
       default:
         return '';
     }
   }
 
-  /** 更新单页状态；状态（及原因）变化时返回 true（用于触发事件式刷新）。 */
-  setState(status, error = '') {
-    const key = `${status}|${error}`;
+  /** 更新单页状态；状态（及原因/重新解析标记）变化时返回 true（用于触发事件式刷新）。 */
+  setState(status, error = '', options = {}) {
+    const { reparse = false, reparseFailed = false } = options;
+    const key = `${status}|${error}|${reparse ? 're' : ''}|${reparseFailed ? 'rf' : ''}`;
     if (key === this.stateKey) return false;
     this.stateKey = key;
-    this.renderState(status, error);
+    this.renderState(status, error, { reparse, reparseFailed });
     return true;
   }
 
@@ -232,19 +259,33 @@ export class ParsePanel {
       return;
     }
     if (status.status === 'failed') {
-      if (this.setState('failed', status.error ?? '解析失败，原因未知')) this.refreshSummary();
+      // 重新解析失败（Issue #9）：原解析与译文保留，失败原因反馈在状态条目，
+      // 旧内容继续展示（不切换状态为成功）。
+      const reparseFailed = status.reparseFailed === true;
+      if (
+        this.setState(
+          'failed',
+          status.error ?? (reparseFailed ? '重新解析失败，原因未知' : '解析失败，原因未知'),
+          { reparseFailed },
+        )
+      ) {
+        this.refreshSummary();
+      }
+      if (reparseFailed && status.parseId) {
+        await this.loadResult(generation, { keepState: true });
+      }
       return;
     }
     if (status.status === 'running') {
-      if (this.setState('running')) this.refreshSummary();
+      if (this.setState('running', '', { reparse: status.reparse === true })) this.refreshSummary();
       // 首次加载即见到「已开始」（如另一端已发起）时同样需要超时基线。
       if (!this.pollDeadline) this.pollDeadline = Date.now() + POLL_MAX_MS;
       this.schedulePoll(generation);
       return;
     }
     if (status.status === 'queued') {
-      // 已被调度器接受但并发占满：排在队列中等待解析。
-      if (this.setState('queued')) this.refreshSummary();
+      // 已被调度器接受但并发占满：排在队列中等待解析（含重新解析任务，Issue #9）。
+      if (this.setState('queued', '', { reparse: status.reparse === true })) this.refreshSummary();
       if (!this.pollDeadline) this.pollDeadline = Date.now() + POLL_MAX_MS;
       this.schedulePoll(generation);
       return;
@@ -274,6 +315,30 @@ export class ParsePanel {
     this.pollDeadline = Date.now() + POLL_MAX_MS;
     this.schedulePoll(generation);
     // 派发事件（含显式重试）：刷新一次整体进度。
+    this.refreshSummary();
+  }
+
+  /**
+   * 重新解析当前页（Issue #9）：POST /reparse 后进入轮询。新结果成功后整体替换
+   * 该页解析并清除旧绑定译文；失败保留原解析与译文（状态条目反馈 reparseFailed）。
+   */
+  async startReparse(generation = this.generation) {
+    if (generation !== this.generation) return;
+    const { docId, page } = this;
+    let body;
+    try {
+      body = await requestPageReparse(docId, page);
+    } catch (err) {
+      if (generation !== this.generation) return;
+      this.setState('failed', `发起重新解析失败：${err.message}`);
+      this.refreshSummary();
+      return;
+    }
+    if (generation !== this.generation) return;
+    this.setState(body?.status === 'queued' ? 'queued' : 'running', '', { reparse: true });
+    this.pollDeadline = Date.now() + POLL_MAX_MS;
+    this.schedulePoll(generation);
+    // 派发事件（重新解析）：刷新一次整体进度。
     this.refreshSummary();
   }
 
@@ -414,7 +479,7 @@ export class ParsePanel {
 
   /* ---------------- 结果加载与内容渲染 ---------------- */
 
-  async loadResult(generation) {
+  async loadResult(generation, { keepState = false } = {}) {
     const { docId, page } = this;
     let result;
     try {
@@ -426,7 +491,8 @@ export class ParsePanel {
       return;
     }
     if (generation !== this.generation) return;
-    this.setState('succeeded');
+    // keepState（重新解析失败，Issue #9）：保留失败状态条目，仅渲染保留的原解析内容。
+    if (!keepState) this.setState('succeeded');
     this.parseId = result.parseId ?? null;
     this.renderBlocks(result.blocks);
     // 完成事件：刷新一次整体进度。

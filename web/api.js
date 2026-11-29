@@ -72,6 +72,13 @@ export const fetchParseResult = (id, page) =>
 export const requestPageParse = (id, page) =>
   request(`/api/documents/${id}/pages/${page}/parse`, { method: 'POST' });
 
+/**
+ * 重新解析请求（Issue #9）：对指定页强制重新解析（含已完成页）。新结果成功后
+ * 整体替换该页解析并清除旧绑定译文；失败保留原解析与译文（状态端点反馈）。
+ */
+export const requestPageReparse = (id, page) =>
+  request(`/api/documents/${id}/pages/${page}/reparse`, { method: 'POST' });
+
 /* ---------------- 按阅读位置调度（Issue #5） ---------------- */
 
 /** 上报阅读位置：服务端按「当前页及后续页优先，其余降级」重排未开始任务。 */
