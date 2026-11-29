@@ -212,21 +212,6 @@ export class ParsePanel {
     });
   }
 
-  /** 强制重载当前页（成果包导入后恢复成果时使用；同页 showPage 为无操作）。 */
-  reloadCurrent() {
-    if (this.docId === null || this.page === null) return;
-    this.generation += 1;
-    clearTimeout(this.pollTimer);
-    this.pollTimer = 0;
-    this.parseId = null;
-    this.stateKey = '';
-    this.stateEl.replaceChildren();
-    this.clearContent();
-    this.load().catch((err) => {
-      console.warn('解析面板重载失败', err);
-    });
-  }
-
   async load() {
     const generation = this.generation;
     this.pollDeadline = 0;
