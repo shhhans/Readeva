@@ -51,6 +51,7 @@ export function startMockDocling({
   failPages = {},
 } = {}) {
   const requests = [];
+  let resultCalls = 0;
   const tasks = new Map(); // taskId -> { polls, outcome }
   let taskCounter = 0;
   let steps = null; // 行为脚本：逐次消耗；null = 始终成功
@@ -124,6 +125,7 @@ export function startMockDocling({
 
     const resultMatch = /^\/v1\/result\/([^/]+)$/.exec(url.pathname);
     if (req.method === 'GET' && resultMatch) {
+      resultCalls += 1;
       const task = tasks.get(decodeURIComponent(resultMatch[1]));
       if (!task) {
         res.statusCode = 404;
@@ -190,6 +192,10 @@ export function startMockDocling({
         },
         convertCalls() {
           return requests.filter((r) => r.kind === 'convert').length;
+        },
+        /** 结果获取次数（服务端取回转换结果的总次数；供删除联动测试用确定信号）。 */
+        resultCalls() {
+          return resultCalls;
         },
         close() {
           return new Promise((done) => server.close(done));

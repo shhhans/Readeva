@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { PDFDocument } from 'pdf-lib';
-import { readJson, writeFileAtomic } from './fs-utils.js';
+import { readJson, writeFileAtomic, removePath } from './fs-utils.js';
 
 export const MIN_ZOOM = 0.25;
 export const MAX_ZOOM = 5;
@@ -47,6 +47,86 @@ export class Library {
     this.documents = readJson(this.documentsFile, {});
     // 单进程内串行化导入，避免并发导入同一内容的检查-写入竞态。
     this.importChain = Promise.resolve();
+    // documents.json 写链（全局串行）：运行时以内存 documents 为唯一真源，链尾
+    // 写入取当前全量状态落盘——导入/进度/删除（Issue #11）的交错写入不会相互
+    // 覆盖出旧清单（交错写回不会复活已删除条目）。
+    this.documentsChain = Promise.resolve();
+    // 每文档写入锁（Issue #11 删除联动）：文档删除的「标记先行」步骤与运行中
+    // 任务的成果写入（解析/译文/阅读位置）按文档串行，消除竞态窗口（见下）。
+    this.docLocks = new Map();
+  }
+
+  /**
+   * documents.json 原子写回（全局串行链）：写入任务执行时才序列化当前内存
+   * 全量状态，链尾写入落盘即最新清单。
+   */
+  persistDocuments() {
+    const next = this.documentsChain.then(() =>
+      writeFileAtomic(this.documentsFile, JSON.stringify(this.documents, null, 2)),
+    );
+    this.documentsChain = next.catch(() => {});
+    return next;
+  }
+
+  /**
+   * 按文档串行执行写入临界区（Issue #11 删除联动）：删除的「标记先行」步骤与
+   * 运行中任务的成果写入共用同一把按文档锁——标记落盘前在途写入先完成（随后
+   * 随成果目录移除清掉），标记落盘后的写入由临界区内的存在性检查丢弃，消除
+   * 「检查通过 → 删除标记落盘 → 结果仍写入」的竞态窗口（与 #6 到期处置、
+   * #9 替换语义一致地收口竞态）。
+   */
+  withDocLock(id, fn) {
+    const chain = this.docLocks.get(id) ?? Promise.resolve();
+    // 先前临界区失败不阻断后续（每个临界区各自感知成败）。
+    const next = chain.then(fn, fn);
+    this.docLocks.set(id, next.catch(() => {}));
+    return next;
+  }
+
+  /**
+   * 删除书库文档（Issue #11）：删除标记先行 + 成果移除。
+   *
+   * - **删除标记先行**：从内存 documents 移除条目并原子写回 documents.json。
+   *   书库清单以 documents.json 为唯一持久真源——重开书库/重启不恢复已删除
+   *   记录（验收 4）；所有按 getDocument 判定文档存在的既有端点此后自然 404。
+   * - 标记与运行中任务的成果写入按文档串行（withDocLock）：标记落盘前在途
+   *   写入先落盘（随后随成果移除清掉），标记落盘后的写入被写前存在性检查
+   *   丢弃（解析/译文保存路径的拦截，验收 3）。
+   * - 本方法移除书库 PDF 副本（library/<sha256>.pdf）与阅读位置
+   *   （progress/<sha256>.json）；解析（parses/<docId>/）与译文
+   *   （translations/<docId>/）由各存储的 deleteDoc 移除。逐项尽力删除，
+   *   失败记入 warnings 返回（文档已不在书库清单，残留不可见、重启不恢复）。
+   * - **导入源文件不受影响**：源文件本就不在书库内（导入时复制到书库），
+   *   本方法不触碰任何导入源路径（删除语义为「删除书库副本」，验收 2）。
+   */
+  async deleteDocument(id) {
+    if (!this.getDocument(id)) {
+      const err = new Error('document not found');
+      err.status = 404;
+      throw err;
+    }
+    await this.withDocLock(id, async () => {
+      const previous = this.documents[id];
+      delete this.documents[id];
+      try {
+        await this.persistDocuments();
+      } catch (err) {
+        // 写回失败：磁盘仍是删除前状态，回滚内存条目保持一致（不产生半删除态）。
+        this.documents[id] = previous;
+        throw err;
+      }
+    });
+    // 删除标记已落盘：此后该文档的成果写入均被写前检查丢弃，移除无并发写竞态。
+    const warnings = [];
+    for (const target of [this.pdfPath(id), path.join(this.progressDir, `${id}.json`)]) {
+      try {
+        await removePath(target);
+      } catch (err) {
+        warnings.push(`${path.relative(this.dataDir, target)}: ${err.message}`);
+      }
+    }
+    this.docLocks.delete(id);
+    return { warnings };
   }
 
   static identity(buffer) {
@@ -120,7 +200,7 @@ export class Library {
       lastReadAt: null,
     };
     this.documents[id] = document;
-    await writeFileAtomic(this.documentsFile, JSON.stringify(this.documents, null, 2));
+    await this.persistDocuments();
     return { document, created: true };
   }
 
@@ -143,6 +223,12 @@ export class Library {
   }
 
   async setProgress(id, page, zoom) {
+    // 写入与删除标记按文档串行（Issue #11）：删除后到达的位置写入被存在性
+    // 检查拒绝，不重建 progress/<id>.json。
+    return this.withDocLock(id, () => this._setProgressNow(id, page, zoom));
+  }
+
+  async _setProgressNow(id, page, zoom) {
     const doc = this.getDocument(id);
     if (!doc) {
       const err = new Error('document not found');
@@ -159,7 +245,7 @@ export class Library {
     );
     doc.lastReadPage = progress.page;
     doc.lastReadAt = progress.updatedAt;
-    await writeFileAtomic(this.documentsFile, JSON.stringify(this.documents, null, 2));
+    await this.persistDocuments();
     return progress;
   }
 }

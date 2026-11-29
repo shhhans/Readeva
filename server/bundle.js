@@ -291,37 +291,50 @@ export async function applyBundleImport({
 
   let translationsWritten = 0;
   for (const page of targetPages) {
-    const previous = parseStore.getRecord(doc.id, page.page);
-    const previousParseId = previous?.status === 'succeeded' ? previous.parseId : null;
-    // ① 页解析整体写入（parseId 以包内携带值为准，不重算）。
-    await parseStore.importResult(doc.id, page.page, {
-      parseId: page.parseId,
-      blocks: page.parse.blocks,
-      meta: page.parse.meta ?? null,
-      updatedAt: typeof page.parse.updatedAt === 'string' ? page.parse.updatedAt : undefined,
-    });
-    // ② 绑定译文随页解析整体导入：覆盖语义先清空该 parseId 译文再写入包内译文。
-    if (mode === 'overwrite') {
-      await translationStore.clear(doc.id, page.parseId);
-    }
-    for (const entry of page.translations) {
-      await translationStore.save(doc.id, page.parseId, {
-        ...entry,
-        documentId: doc.id,
-        parseId: page.parseId,
-        page: page.page,
-      });
-      translationsWritten += 1;
-    }
-    // ③ 被替换的旧解析身份绑定译文清除（先写新记录后清旧译文；失败仅记日志）。
-    if (previousParseId && previousParseId !== page.parseId) {
-      try {
-        await translationStore.clear(doc.id, previousParseId);
-      } catch (err) {
-        console.warn(
-          `clear replaced translations failed (doc=${doc.id} page=${page.page} parseId=${previousParseId}): ${err.message}`,
-        );
+    // 删除联动（Issue #11）：每页写入与文档删除的标记步骤按文档串行
+    //（library.withDocLock）；文档在导入中途被删除时中止（404），已写入页
+    // 随后随删除清理，后续页不再写入——不重建被删除文档的任何成果。
+    let aborted = false;
+    await library.withDocLock(doc.id, async () => {
+      if (!library.getDocument(doc.id)) {
+        aborted = true;
+        return;
       }
+      const previous = parseStore.getRecord(doc.id, page.page);
+      const previousParseId = previous?.status === 'succeeded' ? previous.parseId : null;
+      // ① 页解析整体写入（parseId 以包内携带值为准，不重算）。
+      await parseStore.importResult(doc.id, page.page, {
+        parseId: page.parseId,
+        blocks: page.parse.blocks,
+        meta: page.parse.meta ?? null,
+        updatedAt: typeof page.parse.updatedAt === 'string' ? page.parse.updatedAt : undefined,
+      });
+      // ② 绑定译文随页解析整体导入：覆盖语义先清空该 parseId 译文再写入包内译文。
+      if (mode === 'overwrite') {
+        await translationStore.clear(doc.id, page.parseId);
+      }
+      for (const entry of page.translations) {
+        await translationStore.save(doc.id, page.parseId, {
+          ...entry,
+          documentId: doc.id,
+          parseId: page.parseId,
+          page: page.page,
+        });
+        translationsWritten += 1;
+      }
+      // ③ 被替换的旧解析身份绑定译文清除（先写新记录后清旧译文；失败仅记日志）。
+      if (previousParseId && previousParseId !== page.parseId) {
+        try {
+          await translationStore.clear(doc.id, previousParseId);
+        } catch (err) {
+          console.warn(
+            `clear replaced translations failed (doc=${doc.id} page=${page.page} parseId=${previousParseId}): ${err.message}`,
+          );
+        }
+      }
+    });
+    if (aborted) {
+      throw new BundleError('文档在导入期间被删除，剩余页面未写入', { status: 404 });
     }
   }
 

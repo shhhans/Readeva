@@ -74,6 +74,20 @@
           </div>
         </form>
       </dialog>
+      <!-- 删除确认对话框（Issue #11）：删除书库文档需确认；取消零操作（不发请求、
+           零写入）保留文档与成果；确认后删除书库副本及其解析、译文与阅读位置，
+           导入的源文件不受影响。 -->
+      <dialog id="delete-dialog">
+        <form method="dialog">
+          <h2>删除文档</h2>
+          <p id="delete-doc-summary"></p>
+          <p class="hint">删除书库 PDF 副本、解析结果、译文与阅读位置；你最初导入的源文件不受影响。</p>
+          <div class="dialog-actions">
+            <button value="cancel" type="submit">取消</button>
+            <button value="confirm" id="delete-confirm" type="submit" class="danger">删除</button>
+          </div>
+        </form>
+      </dialog>
     </section>
 
     <!-- 阅读视图 -->

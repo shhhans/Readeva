@@ -59,6 +59,14 @@ button:hover, .button:hover { border-color: var(--accent); color: var(--accent);
 }
 .button.primary:hover { color: #fff; opacity: 0.92; }
 
+/* 删除确认按钮（Issue #11）：危险动作用红色强调，与普通按钮区分。 */
+button.danger {
+  background: #c62828;
+  border-color: #c62828;
+  color: #fff;
+}
+button.danger:hover { color: #fff; opacity: 0.92; border-color: #a91f1f; }
+
 .muted { color: var(--muted); }
 .mono { font-family: Consolas, "Courier New", monospace; font-size: 12px; }
 
