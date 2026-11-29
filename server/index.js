@@ -639,6 +639,70 @@ app.get('/api/documents/:id/pages/:page/translations', (req, res) => {
   });
 });
 
+// 删除译文（与 POST 同键：文档 + parseId + 来源 + 目标语言）：
+// - 200 { deleted: true } 删除成功并落盘（同文件串行链，与保存一致）；
+// - 404 未知来源（该键无译文）；
+// - 409 parseId 与当前页解析不一致（与 POST 同语义）；
+// - 400 非法参数；404 未知文档。
+app.delete('/api/documents/:id/pages/:page/translations', async (req, res, next) => {
+  try {
+    const doc = library.getDocument(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'document not found' });
+    const page = resolvePageParam(req, res);
+    if (page === null) return;
+    parseTasks?.touch(doc.id);
+
+    const body = req.body ?? {};
+    const parseId = typeof body.parseId === 'string' ? body.parseId.trim() : '';
+    if (!parseId) return res.status(400).json({ error: 'parseId is required' });
+    const targetLanguage =
+      typeof body.targetLanguage === 'string' && body.targetLanguage.trim()
+        ? body.targetLanguage.trim().slice(0, 32)
+        : DEFAULT_TARGET_LANGUAGE;
+    if (!/^[A-Za-z0-9_-]+$/.test(targetLanguage)) {
+      return res.status(400).json({ error: 'targetLanguage must be a language code' });
+    }
+    const source = body.source ?? {};
+    let sourceKey;
+    if (source.kind === 'block') {
+      const blockId = typeof source.blockId === 'string' ? source.blockId.trim() : '';
+      if (!/^[\w.-]{1,64}$/.test(blockId)) {
+        return res.status(400).json({ error: 'source.blockId is required' });
+      }
+      sourceKey = blockSourceKey(blockId);
+    } else if (source.kind === 'selection') {
+      const normalized = normalizeSelectionText(source.text);
+      if (!normalized) {
+        return res.status(400).json({ error: 'source.text is required' });
+      }
+      sourceKey = selectionSourceKey(normalized);
+    } else {
+      return res.status(400).json({ error: 'source.kind must be "block" or "selection"' });
+    }
+
+    // parseId 一致性（与 POST 同语义）：旧解析的删除请求直接拒绝。
+    const current = parseStore.getRecord(doc.id, page);
+    if (!current || current.status !== 'succeeded') {
+      return res
+        .status(409)
+        .json({ error: 'page parse is not available', parseId: current?.parseId ?? null });
+    }
+    if (current.parseId !== parseId) {
+      return res
+        .status(409)
+        .json({ error: 'page parse has been replaced', parseId: current.parseId });
+    }
+
+    const removed = await translationStore.remove(doc.id, parseId, sourceKey, targetLanguage);
+    if (!removed) {
+      return res.status(404).json({ error: 'translation not found' });
+    }
+    res.json({ deleted: true, translation: removed });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'not found' });
 });

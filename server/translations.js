@@ -107,4 +107,31 @@ export class TranslationStore {
     await writeFileAtomic(file, JSON.stringify(record, null, 2));
     return entry;
   }
+
+  /**
+   * 删除一条译文（串行链内读-改-写，与保存同链保证一致性）。
+   * 返回被删除的条目；译文不存在（或文件/身份不符）返回 null（调用方 404）。
+   * 只移除单条条目，不改变落盘结构与文件粒度；文件变空保留空 translations 对象。
+   */
+  remove(docId, parseId, sourceKey, targetLanguage) {
+    const file = this.fileFor(docId, parseId);
+    const chain = this.saveChains.get(file) ?? Promise.resolve();
+    const next = chain.then(() =>
+      this._removeNow(file, docId, parseId, sourceKey, targetLanguage),
+    );
+    this.saveChains.set(file, next.catch(() => {}));
+    return next;
+  }
+
+  async _removeNow(file, docId, parseId, sourceKey, targetLanguage) {
+    const id = translationId(sourceKey, targetLanguage);
+    const record = readJson(file, null);
+    if (!record || record.parseId !== parseId) return null;
+    const translations = record.translations ?? {};
+    const removed = translations[id];
+    if (!removed) return null;
+    delete translations[id];
+    await writeFileAtomic(file, JSON.stringify(record, null, 2));
+    return removed;
+  }
 }

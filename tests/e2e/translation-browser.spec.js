@@ -299,3 +299,91 @@ test('未配置翻译服务：点击翻译出现明确失败提示（503 语义�
     await localDocling.close();
   }
 });
+
+test('多译文映射：每条译文卡片展示对应原文预览与来源标注，同块按来源顺序排列', async ({ page }) => {
+  await openReader(page, docId);
+  const blockCard = page.locator(
+    '.block-translation[data-block-id="b1"][data-source-kind="block"][data-translation-state="done"]',
+  );
+  const selCard = page.locator(
+    '.block-translation[data-source-kind="selection"][data-translation-state="done"]',
+  );
+  await expect(blockCard).toBeVisible();
+  await expect(selCard).toBeVisible();
+
+  // DOM 顺序：块译文（来源是整块）在选文译文之前。
+  const order = await page.evaluate(() => {
+    const cards = [
+      ...document.querySelectorAll('.block-translation[data-translation-state="done"]'),
+    ];
+    const blockIdx = cards.findIndex((el) => el.dataset.sourceKind === 'block');
+    const selIdx = cards.findIndex((el) => el.dataset.sourceKind === 'selection');
+    return { blockIdx, selIdx };
+  });
+  expect(order.blockIdx).toBeGreaterThanOrEqual(0);
+  expect(order.selIdx).toBeGreaterThan(order.blockIdx);
+
+  // 块译文卡片：紧邻来源块，含原文预览（首 60 字符 + …，完整文本 title 悬浮）。
+  const adjacency = await page.evaluate(() => {
+    const b1 = document.querySelector('.parse-block[data-block-id="b1"]');
+    const card = b1?.nextElementSibling;
+    return card?.dataset.sourceKind === 'block' && card.dataset.translationState === 'done';
+  });
+  expect(adjacency).toBe(true);
+  const blockPreview = blockCard.locator('.translation-source-preview');
+  await expect(blockPreview).toBeVisible();
+  await expect(blockPreview).toContainText('原文：The reading position of this document');
+  const blockPreviewTitle = await blockPreview.getAttribute('title');
+  expect(blockPreviewTitle.length).toBeGreaterThan(60);
+  expect(blockPreviewTitle).not.toContain('翻译'); // 预览取块内容文本，不含按钮文案
+  await expect(blockCard.locator('.translation-source-tag')).toHaveText('内容块');
+
+  // 选文译文卡片：原文预览 = 服务端落盘的归一化选文源文本（此处选中的是整段，
+  // 前 60 字符 + …；完整文本 title 悬浮）。选文卡片携带完整源文本（删除请求回传重算键）。
+  const fullSelection =
+    'The reading position of this document is stored per content identity, so renaming the file does not change its identity in the library.';
+  await expect(selCard.locator('.translation-source-preview')).toHaveText(
+    '原文：The reading position of this document is stored per content …',
+  );
+  await expect(selCard.locator('.translation-source-preview')).toHaveAttribute(
+    'title',
+    fullSelection,
+  );
+  await expect(selCard.locator('.translation-source-tag')).toHaveText('选文');
+  await expect(selCard).toHaveAttribute('data-source-text', fullSelection);
+});
+
+test('删除译文：删除按钮 → 译文就地消失 → 重开不恢复', async ({ page }) => {
+  await openReader(page, docId);
+  const callsBefore = minimax.chatCalls();
+
+  // 删除选文译文：卡片就地消失（不刷新整页，解析内容仍在）。
+  const selCard = page.locator(
+    '.block-translation[data-source-kind="selection"][data-translation-state="done"]',
+  );
+  await expect(selCard).toBeVisible();
+  await selCard.locator('.translation-delete').click();
+  await expect(page.locator('.block-translation[data-source-kind="selection"]')).toHaveCount(0);
+  await expect(page.locator('#parse-content .parse-block').first()).toBeVisible();
+  expect(minimax.chatCalls()).toBe(callsBefore); // 删除不触发翻译
+
+  // 重开：选文译文不再恢复；块译文仍在。
+  await openReader(page, docId);
+  await expect(page.locator('.block-translation[data-source-kind="selection"]')).toHaveCount(0);
+  const blockCard = page.locator(
+    '.block-translation[data-block-id="b1"][data-translation-state="done"]',
+  );
+  await expect(blockCard).toBeVisible();
+
+  // 删除块译文（b1 与 b2）：就地消失。
+  for (const blockId of ['b1', 'b2']) {
+    const card = page.locator(`.block-translation[data-block-id="${blockId}"]`);
+    await expect(card).toBeVisible();
+    await card.locator('.translation-delete').click();
+    await expect(card).toHaveCount(0);
+  }
+
+  // 重开：已删除译文全部不再恢复。
+  await openReader(page, docId);
+  await expect(page.locator('.block-translation[data-translation-state="done"]')).toHaveCount(0);
+});

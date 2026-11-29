@@ -118,3 +118,12 @@ export function requestTranslation(id, page, { parseId, source, targetLanguage }
     body: JSON.stringify({ parseId, source, targetLanguage }),
   });
 }
+
+/** 删除译文（与 POST 同键）：成功 200 `{deleted:true}`；未知来源 404；parseId 不一致 409。 */
+export function requestDeleteTranslation(id, page, { parseId, source, targetLanguage }) {
+  return request(`/api/documents/${id}/pages/${page}/translations`, {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ parseId, source, targetLanguage }),
+  });
+}

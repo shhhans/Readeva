@@ -1,4 +1,4 @@
-import { fetchPageTranslations, requestTranslation } from './api.js';
+import { fetchPageTranslations, requestDeleteTranslation, requestTranslation } from './api.js';
 import { BLOCKS_CHANGED_EVENT } from './parse-panel.js';
 
 /** 默认目标语言（父规格：翻译默认中文；与服务端默认一致）。 */
@@ -41,6 +41,12 @@ function cssAttr(value) {
   return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+/** 原文预览截断（前 60 字符 + …；完整文本在 title 悬浮展示）。 */
+function truncatePreview(text) {
+  const t = String(text ?? '');
+  return t.length > 60 ? `${t.slice(0, 60)}…` : t;
+}
+
 /**
  * 选文与内容块翻译（Issue #8）：右侧主动翻译，译文显示在对应内容旁。
  *
@@ -49,8 +55,11 @@ function cssAttr(value) {
  *   整块；在途请求去重（重复点击不重复翻译）；已有译文时点击直接展开复用；
  * - 选文：右侧内容选中文本 → 工具条「翻译」按钮 → 翻译选中文字（默认中文）；
  * - 译文渲染在来源内容旁（块：紧跟该块；选文：包含选文的块后，找不到时列表末尾），
- *   头部标注来源（内容块/选文）、目标语言、复用状态（已有译文）与引擎模型，
- *   可折叠；
+ *   同块多条译文按来源顺序排列（块译文在前）；每条卡片展示对应原文预览
+ *   （前 60 字符 + …，完整文本 title 悬浮），头部标注来源（内容块/选文）、目标语言、
+ *   复用状态（已有译文）与引擎模型，可折叠；
+ * - 已保存译文可删除（卡片「删除」按钮 → DELETE 接口 → 就地移除，重开不再恢复；
+ *   失败就地提示不刷新整页）；
  * - 请求中（loading）与失败状态可见；失败不产生已保存译文（服务端事务式保证），
  *   错误可就地重试；
  * - 打开/翻页/重开后经 GET 取回当前页解析绑定的译文并就地恢复（复用已保存译文）。
@@ -153,8 +162,14 @@ export class Translator {
   }
 
   renderTranslations(translationList) {
-    for (const translation of translationList) {
-      if (!translation?.id || this.pending.has(translation.id)) continue;
+    const list = (translationList ?? []).filter((t) => t?.id && !this.pending.has(t.id));
+    // 来源顺序：同锚点下块译文在前（来源是整块），选文译文按保存顺序排后——
+    // 先放全部块译文（各自紧跟锚点块），再放选文译文（排在同块已放卡片之后）。
+    const ordered = [
+      ...list.filter((t) => t.sourceKind === 'block'),
+      ...list.filter((t) => t.sourceKind !== 'block'),
+    ];
+    for (const translation of ordered) {
       const existing = this.getTranslationEl(translation.id);
       if (existing?.dataset.translationState === 'done') continue;
       // 取回即复用：已保存译文标注来源（「已有译文」）。
@@ -190,7 +205,7 @@ export class Translator {
     // 重试：同 id 的旧元素（如失败态）替换为新的请求中元素，避免重复。
     const existing = this.getTranslationEl(id);
     if (existing) existing.replaceWith(pendingEl);
-    else this.placePending(pendingEl, anchor);
+    else this.placePending(pendingEl, anchor, 'block');
     this.pending.add(id);
     try {
       const { reused, translation } = await requestTranslation(this.docId, this.page, {
@@ -239,7 +254,7 @@ export class Translator {
     // 重试：同 id 的旧元素（如失败态）替换为新的请求中元素，避免重复。
     const existing = this.getTranslationEl(id);
     if (existing) existing.replaceWith(pendingEl);
-    else this.placePending(pendingEl, this.findBlockContaining(normalized));
+    else this.placePending(pendingEl, this.findBlockContaining(normalized), 'selection');
     this.pending.add(id);
     try {
       const { reused, translation } = await requestTranslation(this.docId, this.page, {
@@ -281,8 +296,12 @@ export class Translator {
     return null;
   }
 
-  /** 在内容块后插入译文元素；已有相邻译文时排在其后（同块多条译文顺序稳定）。 */
-  insertAfterBlock(anchor, el) {
+  /** 在内容块后插入译文元素（按来源顺序）：块译文紧跟锚点块；选文译文排在同块已有卡片之后。 */
+  insertAfterBlock(anchor, el, sourceKind) {
+    if (sourceKind === 'block') {
+      anchor.after(el);
+      return;
+    }
     let target = anchor;
     let sibling = anchor.nextElementSibling;
     while (sibling?.classList.contains('block-translation')) {
@@ -293,8 +312,8 @@ export class Translator {
   }
 
   /** 待渲染译文的位置：块后 / 包含选文的块后 / 列表末尾（找不到对应内容时）。 */
-  placePending(el, anchorBlock) {
-    if (anchorBlock) this.insertAfterBlock(anchorBlock, el);
+  placePending(el, anchorBlock, sourceKind) {
+    if (anchorBlock) this.insertAfterBlock(anchorBlock, el, sourceKind);
     else this.blocksEl.append(el);
   }
 
@@ -302,20 +321,36 @@ export class Translator {
     if (translation.sourceKind === 'block' && translation.blockId) {
       const anchor = this.getBlockEl(translation.blockId);
       if (anchor) {
-        this.insertAfterBlock(anchor, el);
+        this.insertAfterBlock(anchor, el, 'block');
         return;
       }
     } else if (translation.sourceKind === 'selection') {
       const anchor = this.findBlockContaining(translation.sourceText);
       if (anchor) {
-        this.insertAfterBlock(anchor, el);
+        this.insertAfterBlock(anchor, el, 'selection');
         return;
       }
     }
     this.blocksEl.append(el);
   }
 
+  /** 块源文本（用于块译文卡的原文预览）：取块内容文本，排除翻译按钮自身文案。 */
+  blockSourceText(blockId) {
+    const blockEl = this.getBlockEl(blockId);
+    if (!blockEl) return null;
+    const clone = blockEl.cloneNode(true);
+    clone.querySelectorAll('.block-translate-button, .block-translation').forEach((n) => n.remove());
+    const text = normalizeSelectionText(clone.textContent);
+    return text || null;
+  }
+
   renderTranslation(translation, { reused = false, pendingEl = null } = {}) {
+    // 每条译文卡片携带其对应原文：选文用服务端落盘的归一化源文本；
+    // 块译文从解析内容取块文本（首行预览，完整文本 title 悬浮）。
+    let sourceText = translation.sourceText ?? '';
+    if (translation.sourceKind === 'block' && !sourceText) {
+      sourceText = this.blockSourceText(translation.blockId) ?? '';
+    }
     const el = this.createTranslationEl({
       id: translation.id,
       sourceKind: translation.sourceKind,
@@ -325,6 +360,7 @@ export class Translator {
       text: translation.text ?? '',
       model: translation.model ?? '',
       reused,
+      sourceText,
     });
     const existing = this.getTranslationEl(translation.id);
     if (existing) existing.replaceWith(el);
@@ -358,7 +394,46 @@ export class Translator {
     return `翻译失败：${err?.message ?? '未知错误'}`;
   }
 
-  createTranslationEl({ id, sourceKind, blockId = null, targetLanguage, state, text = '', model = '', reused = false }) {
+  /* ---------------- 删除译文 ---------------- */
+
+  /**
+   * 删除一条译文（用户主动触发，直接删除无确认）：成功后就地移除卡片，
+   * 重开不再恢复；失败就地提示（不刷新整页，卡片保留可重试）。
+   */
+  async deleteTranslation(card, button) {
+    if (!card?.isConnected || card.dataset.deleting === 'true') return;
+    if (!this.docId || this.page == null || !this.parseId) return;
+    const generation = this.generation;
+    card.dataset.deleting = 'true';
+    if (button) button.disabled = true;
+    const sourceKind = card.dataset.sourceKind;
+    const source =
+      sourceKind === 'block'
+        ? { kind: 'block', blockId: card.dataset.blockId ?? '' }
+        : { kind: 'selection', text: card.dataset.sourceText ?? '' };
+    try {
+      await requestDeleteTranslation(this.docId, this.page, {
+        parseId: this.parseId,
+        source,
+      });
+      if (generation !== this.generation) return;
+      card.remove();
+    } catch (err) {
+      if (generation !== this.generation) return;
+      card.dataset.deleting = 'false';
+      if (button) button.disabled = false;
+      let errorEl = card.querySelector('.translation-error');
+      if (!errorEl) {
+        errorEl = document.createElement('p');
+        errorEl.className = 'translation-error';
+        card.querySelector('.translation-body')?.append(errorEl);
+      }
+      errorEl.textContent = `删除失败：${err?.message ?? '未知错误'}`;
+      errorEl.hidden = false;
+    }
+  }
+
+  createTranslationEl({ id, sourceKind, blockId = null, targetLanguage, state, text = '', model = '', reused = false, sourceText = '' }) {
     const el = document.createElement('div');
     el.className = `block-translation is-${state}`;
     el.dataset.translationId = id;
@@ -367,6 +442,8 @@ export class Translator {
     el.dataset.targetLanguage = targetLanguage;
     el.dataset.reused = reused ? 'true' : 'false';
     if (blockId) el.dataset.blockId = blockId;
+    // 对应原文（删除请求按选文文本回传服务端重算键；完整文本在预览 title 悬浮）。
+    if (sourceText) el.dataset.sourceText = sourceText;
 
     const header = document.createElement('div');
     header.className = 'translation-header';
@@ -396,6 +473,19 @@ export class Translator {
     const spacer = document.createElement('span');
     spacer.className = 'spacer';
     header.append(spacer);
+    if (state === 'done') {
+      // 删除入口：仅对已保存（done）的译文提供；点击直接删除，就地移除。
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'translation-delete';
+      del.textContent = '删除';
+      del.title = '删除这条译文';
+      del.addEventListener('click', (event) => {
+        event.stopPropagation();
+        this.deleteTranslation(el, del).catch(() => {});
+      });
+      header.append(del);
+    }
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.className = 'translation-toggle';
@@ -411,6 +501,14 @@ export class Translator {
     const body = document.createElement('div');
     body.className = 'translation-body';
     if (state === 'done') {
+      // 原文预览：让每条译文与其对应原文的映射清晰可见（完整文本 title 悬浮）。
+      if (sourceText) {
+        const preview = document.createElement('p');
+        preview.className = 'translation-source-preview';
+        preview.textContent = `原文：${truncatePreview(sourceText)}`;
+        preview.title = sourceText;
+        body.append(preview);
+      }
       const textEl = document.createElement('p');
       textEl.className = 'translation-text';
       textEl.textContent = text;

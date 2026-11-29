@@ -65,6 +65,10 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 | GET | `/api/documents/:id/parse/progress` | **整本解析进度**（Issue #5）：逐页状态（idle/queued/running/succeeded/failed + `queuePosition` + 失败原因）+ 计数（succeeded/failed/running/queued/idle、total）；基于轻量状态索引构建（B1：不逐轮读盘解析内容块），服务重启后进度不丢。**进度轮询同时作为客户端会话心跳**（Issue #6） |
 | GET | `/api/documents/:id/session` | **客户端会话状态**（Issue #6）：`{ documentId, supported, lastSeen, graceMs, expired }`；**只读观察端点，不刷新 lastSeen**（测试/诊断用）；未配置解析服务时 `{ supported: false }` |
 | GET | `/api/dictionary/lookup?word=…` | **选词查词**（Issue #7）：ECDICT 离线英汉词条查询；200 `{ entry }`（词条/音标/中英释义/词性/柯林斯/牛津/考试标签/词频/词形变化）；未收录 404 `{error:"entry not found"}`；词典数据未准备 503；非法参数（缺 word/仅空白/超长）400 |
+| GET | `/api/translate/service` | **翻译服务可用性**（Issue #8）：`{ configured, model, defaultTargetLanguage }`（model 固定 `MiniMax-M3.1-Flash`；不含地址/密钥） |
+| POST | `/api/documents/:id/pages/:page/translations` | **翻译请求**（Issue #8，选文/内容块 → 译文）：`{ parseId, source: { kind: 'block', blockId } \| { kind: 'selection', text }, targetLanguage? }`；200 `{ reused: true }` 已有译文直接复用；201 `{ reused: false }` 新翻译完成并自动保存；409 parseId 与当前页解析不一致（含解析替换期间的在途响应——不写入新解析）；400 非法参数（缺 parseId/来源、选文超长、块不存在或无文本）；404 未知文档；503 未配置密钥；502 翻译失败（失败不写入任何译文） |
+| GET | `/api/documents/:id/pages/:page/translations` | **取回当前页解析绑定的全部译文**（Issue #8）：`{ page, parseId, translations[] }`；译文按 parseId 读取——页解析被替换后旧译文不再出现；未解析/解析失败时 `{ parseId: null, translations: [] }` |
+| DELETE | `/api/documents/:id/pages/:page/translations` | **删除译文**（Issue #8，与 POST 同键）：body `{ parseId, source, targetLanguage? }` → 200 `{ deleted: true }` 删除并落盘（同文件串行链，只移除单条条目不改存储结构）；404 未知来源；409 parseId 不一致；400 非法参数；404 未知文档 |
 
 错误返回 `{ error }`；非 PDF 导入返回 400；未知文档返回 404；非法页码返回 400。
 
@@ -131,7 +135,8 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 - **服务端适配层（`server/minimax.js`）**：调用 **MiniMax 中国站（国内站）OpenAI 兼容接口** `https://api.minimax.cn/v1/chat/completions`，模型固定 `MiniMax-M3.1-Flash`（国内站文档模型名），`Authorization: Bearer <MINIMAX_API_KEY>`。**密钥只从服务端环境变量 `MINIMAX_API_KEY` 读取**，客户端不接触密钥与上游地址，接口响应/日志/错误信息都不携带密钥。国际站（api.minimax.io）不使用——密钥与模型订阅按站区分，默认值必须是中国站；`READEVA_MINIMAX_BASE_URL` 可覆盖（自动化测试指向 mock）。块源文本由服务端从解析记录自行提取（客户端只传块 id；列表按项合并、表格按行列拼接），保证译文与解析内容一致；选文归一化（NFC + 空白折叠 + 去首尾）后以 sha256 为来源键。M 系列模型的非流式响应可能内嵌 `<think>…</think>` 思考段，适配层剥后取正文。
 - **译文存储（`server/translations.js`）**：按「**文档身份 + 页解析身份（parseId）+ 来源（块 id 或归一化选文 sha256）+ 目标语言**」键控，落盘 `translations/<docId>/<parseId>.json`（一个 parseId 一个文件，译文与解析身份天然绑定；同键覆盖更新、跨语言共存）。已有对应译文直接复用（200 `{reused:true}`，不重复调用翻译服务）；同一译文（同键）的在途请求去重（双击/并发只翻译一次）。
 - **事务式保存与防污染**：翻译成功才写入（失败不产生任何落盘记录，502 明确反馈）；请求时与落盘前**双重校验 parseId 与当前页解析一致**——解析替换期间返回的旧翻译响应一律 409 丢弃，不写入新解析（配合 #9 的按页替换语义：新解析保存时旧译文不再出现在查询结果里，GET 只按当前 parseId 读取）。
-- **前端（`web/translator.js`）**：译文渲染在对应内容旁（块译文紧跟该块；选文译文在包含选文的块后，找不到时列表末尾），头部标注来源（内容块/选文）、目标语言、引擎模型与复用状态（「已有译文」chip + `data-reused`），可折叠；请求中（翻译中…）与失败状态可见，失败可就地重试；打开/翻页/重开时经 GET 取回当前页绑定译文就地恢复（恢复即标注复用）。组件零耦合：仅监听 `ParsePanel` 的 `BLOCKS_CHANGED_EVENT`（detail 携带 docId/page/parseId）与内容列表点击。
+- **前端（`web/translator.js`）**：译文渲染在对应内容旁（块译文紧跟该块；选文译文在包含选文的块后，找不到时列表末尾），**同块多条译文按来源顺序排列（块译文在前）**；每条卡片展示**对应原文预览**（选文用服务端落盘的归一化源文本、块译文从解析内容取块文本，前 60 字符 + …，完整文本 title 悬浮），头部标注来源（内容块/选文）、目标语言、引擎模型与复用状态（「已有译文」chip + `data-reused`），可折叠；请求中（翻译中…）与失败状态可见，失败可就地重试；打开/翻页/重开时经 GET 取回当前页绑定译文就地恢复（恢复即标注复用）。组件零耦合：仅监听 `ParsePanel` 的 `BLOCKS_CHANGED_EVENT`（detail 携带 docId/page/parseId）与内容列表点击。
+- **删除译文**：已保存（done）译文卡片提供「删除」按钮（主动触发，无确认）→ DELETE 接口（与 POST 同键）→ 成功后就地移除、重开不再恢复；失败就地提示（不刷新整页，可重试）；删除与保存共用同文件串行链，落盘一致（只移除单条条目，不改存储结构/文件粒度）。
 - **边界**：翻译请求/取回同时作为客户端会话心跳（同 #6 语义）；未配置密钥时 503 + 界面明确提示「设置 MINIMAX_API_KEY 后重启服务」，阅读与查词不受影响；超长选文（>20000 字符）400。
 
 ## 后续扩展边界（本任务不实现）

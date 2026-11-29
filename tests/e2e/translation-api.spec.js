@@ -462,6 +462,133 @@ test('在途去重：并发重复请求同一新译文只调用一次翻译服�
   minimax.setDelay(0);
 });
 
+/* ---------------- 删除译文 ---------------- */
+
+async function deleteTranslation(doc, page, body) {
+  return fetch(translationsUrl(doc, page), {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+test('删除译文：删除成功不再返回，删除后可重新翻译', async () => {
+  const source = { kind: 'selection', text: 'delete me selection' };
+  const created = await postTranslation(docId, 1, { parseId: parseId1, source });
+  expect(created.status).toBe(201);
+  const createdId = (await created.json()).translation.id;
+
+  const del = await deleteTranslation(docId, 1, { parseId: parseId1, source });
+  expect(del.status).toBe(200);
+  const { deleted, translation } = await del.json();
+  expect(deleted).toBe(true);
+  expect(translation.id).toBe(createdId);
+  expect(translation.text).toBe('【译】delete me selection');
+
+  // GET 不再返回。
+  const { body } = await getTranslations(docId, 1);
+  expect(body.translations.some((t) => t.id === createdId)).toBe(false);
+
+  // 删除后可重新翻译：同键重新 POST 得到新译文（重新调用上游）。
+  const callsBefore = minimax.chatCalls();
+  const again = await postTranslation(docId, 1, { parseId: parseId1, source });
+  expect(again.status).toBe(201);
+  expect(minimax.chatCalls()).toBe(callsBefore + 1);
+  // 清理：删掉重建的译文，保持后续用例状态干净。
+  const cleanup = await deleteTranslation(docId, 1, { parseId: parseId1, source });
+  expect(cleanup.status).toBe(200);
+});
+
+test('删除译文：块译文删除成功；未知来源 404', async () => {
+  const block = page1Blocks.find((b) => b.kind === 'paragraph');
+  const del = await deleteTranslation(docId, 1, {
+    parseId: parseId1,
+    source: { kind: 'block', blockId: block.id },
+  });
+  expect(del.status).toBe(200);
+  expect((await del.json()).deleted).toBe(true);
+  const { body } = await getTranslations(docId, 1);
+  expect(body.translations.some((t) => t.id === `block:${block.id}|zh`)).toBe(false);
+
+  // 未知选文来源：404 明确反馈。
+  const unknown = await deleteTranslation(docId, 1, {
+    parseId: parseId1,
+    source: { kind: 'selection', text: 'never translated selection' },
+  });
+  expect(unknown.status).toBe(404);
+  expect((await unknown.json()).error).toBe('translation not found');
+  // 未知块来源：同样 404。
+  const unknownBlock = await deleteTranslation(docId, 1, {
+    parseId: parseId1,
+    source: { kind: 'block', blockId: 'b99' },
+  });
+  expect(unknownBlock.status).toBe(404);
+
+  // 恢复被删除的块译文（后续用例不依赖它，但保持与既有断言一致的状态）。
+  const restored = await postTranslation(docId, 1, {
+    parseId: parseId1,
+    source: { kind: 'block', blockId: block.id },
+  });
+  expect(restored.status).toBe(201);
+});
+
+test('删除译文：parseId 不一致 409（与 POST 同语义），参数非法 400', async () => {
+  const block = page1Blocks.find((b) => b.kind === 'paragraph');
+  // 伪造 parseId → 与当前页解析不一致。
+  const stale = await deleteTranslation(docId, 1, {
+    parseId: 'f'.repeat(64),
+    source: { kind: 'block', blockId: block.id },
+  });
+  expect(stale.status).toBe(409);
+  expect((await stale.json()).error).toBe('page parse has been replaced');
+  // 未解析页（第 8 页 idle）。
+  const idle = await deleteTranslation(docId, 8, {
+    parseId: parseId1,
+    source: { kind: 'selection', text: 'x' },
+  });
+  expect(idle.status).toBe(409);
+  expect((await idle.json()).error).toBe('page parse is not available');
+
+  const cases = [
+    [{ source: { kind: 'block', blockId: block.id } }, 400], // 缺 parseId
+    [{ parseId: parseId1, source: { kind: 'other' } }, 400], // 非法来源类型
+    [{ parseId: parseId1, source: { kind: 'selection', text: '   ' } }, 400], // 空选文
+    [{ parseId: parseId1, source: { kind: 'block' } }, 400], // 缺块 id
+    [{ parseId: parseId1, source: { kind: 'selection', text: 'x' }, targetLanguage: 'zh CN!' }, 400], // 非法语言码
+  ];
+  for (const [data, expected] of cases) {
+    const res = await deleteTranslation(docId, 1, data);
+    expect(res.status, JSON.stringify(data)).toBe(expected);
+    expect((await res.json()).error).toBeTruthy();
+  }
+});
+
+test('删除译文持久化：重启服务后仍不返回（删除落盘）', async () => {
+  const source = { kind: 'selection', text: 'delete persistence selection' };
+  const created = await postTranslation(docId, 1, { parseId: parseId1, source });
+  expect(created.status).toBe(201);
+  const del = await deleteTranslation(docId, 1, { parseId: parseId1, source });
+  expect(del.status).toBe(200);
+
+  await stopService(service);
+  service = await startService({
+    env: {
+      READEVA_DOCLING_URL: docling.base,
+      READEVA_MINIMAX_BASE_URL: `${minimax.base}/v1`,
+      MINIMAX_API_KEY: TEST_KEY,
+    },
+    dataDir: service.dataDir,
+    port: Number(service.port),
+  });
+  const { body } = await getTranslations(docId, 1);
+  expect(body.translations.some((t) => t.sourceText === 'delete persistence selection')).toBe(
+    false,
+  );
+  // 重启后再次删除同一来源：仍 404（删除结果持久）。
+  const again = await deleteTranslation(docId, 1, { parseId: parseId1, source });
+  expect(again.status).toBe(404);
+});
+
 /* ---------------- 未配置翻译服务 ---------------- */
 
 test('未配置密钥：503 与明确提示，配置端点 configured=false', async () => {
