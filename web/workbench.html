@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Readeva · Docling 解析实验台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="workbench" class="view">
+    <header class="topbar workbench-bar">
+      <a class="button" href="/">← 书库</a>
+      <h1>Docling 解析实验台</h1>
+      <span id="workbench-doc-name" class="title muted"></span>
+      <span class="spacer"></span>
+      <div class="reader-controls">
+        <label class="button primary" for="workbench-file-input">选择本地 PDF</label>
+        <input id="workbench-file-input" type="file" accept="application/pdf,.pdf" hidden />
+        <span class="controls-divider"></span>
+        <button id="wb-page-prev" type="button" title="上一页（仅浏览，不触发解析）">上一页</button>
+        <span class="page-box">
+          <input id="wb-page-input" type="number" min="1" value="1" aria-label="页码" />
+          <span class="muted">/ <span id="wb-page-total">–</span></span>
+        </span>
+        <button id="wb-page-next" type="button" title="下一页（仅浏览，不触发解析）">下一页</button>
+        <span class="controls-divider"></span>
+        <button id="wb-run" type="button" class="button primary" disabled title="解析当前浏览页（一次只运行一个实验）">运行当前页</button>
+      </div>
+    </header>
+    <p id="workbench-status" class="status" hidden></p>
+    <div id="workbench-split">
+      <div id="wb-viewer">
+        <div id="wb-page-stage">
+          <canvas id="wb-pdf-canvas"></canvas>
+          <div id="wb-page-overlay"></div>
+        </div>
+      </div>
+      <aside id="wb-panel">
+        <section id="wb-run-card" class="wb-run-card">
+          <div class="wb-run-head">
+            <span id="wb-run-badge" class="wb-run-badge" hidden></span>
+            <span id="wb-run-title">尚未运行</span>
+          </div>
+          <p id="wb-run-meta" class="wb-run-meta" hidden></p>
+          <p id="wb-run-error" class="wb-run-error" hidden></p>
+        </section>
+        <p id="wb-service-hint" class="parse-hint" hidden>
+          解析服务未配置：启动独立 Docling 服务并在服务端设置 READEVA_DOCLING_URL 后，
+          才能运行单页解析实验（选择 PDF 与翻页浏览不受影响）。
+        </p>
+        <p id="wb-page-notice" class="wb-notice"></p>
+        <div id="wb-inspect" hidden>
+          <div id="wb-layer-toggle" class="wb-layer-toggle" role="radiogroup" aria-label="检查层级">
+            <label><input type="radio" name="wb-layer" value="blocks" checked /> 最终内容块</label>
+            <label><input type="radio" name="wb-layer" value="units" /> 底层文字单元</label>
+          </div>
+          <p id="wb-units-unavailable" class="wb-notice" hidden>
+            本次解析输出未提供底层文字单元，底层检查不可用；最终内容块仍可检查。
+          </p>
+          <section id="wb-detail" hidden>
+            <header class="wb-detail-head">
+              <span id="wb-detail-number" class="wb-detail-number"></span>
+              <span id="wb-detail-type" class="wb-detail-type"></span>
+              <span id="wb-detail-position" class="wb-position-tag" hidden></span>
+            </header>
+            <p id="wb-detail-text" class="wb-detail-text"></p>
+          </section>
+          <div id="wb-items" class="wb-items"></div>
+        </div>
+      </aside>
+    </div>
+    <div id="wb-toast" role="status" hidden></div>
+  </div>
+  <script type="module" src="/workbench.js"></script>
+</body>
+</html>

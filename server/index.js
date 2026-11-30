@@ -28,6 +28,11 @@ import {
   applyBundleImport,
   BundleError,
 } from './bundle.js';
+import {
+  WorkbenchStore,
+  WorkbenchRunManager,
+  WorkbenchError,
+} from './workbench.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -96,6 +101,12 @@ const config = {
     parseArg(process.argv, '--ecdict-dir') ??
     process.env.READEVA_ECDICT_DIR ??
     path.join(dataDirOption, 'dict', 'ecdict'),
+  // Docling 解析实验台（Issue #30）：实验文件与数据保存在独立 tmp 目录，
+  // 与阅读器成果（data/）结构性隔离；实验成果不入书库/解析存储。
+  workbenchDir:
+    parseArg(process.argv, '--workbench-dir') ??
+    process.env.READEVA_WORKBENCH_DIR ??
+    path.join(repoRoot, 'tmp', 'workbench'),
   // MiniMax 翻译（Issue #8）：中国站（国内站）OpenAI 兼容接口，模型固定
   // MiniMax-M3.1-Flash；默认地址取国内站官方文档（https://api.minimax.cn/v1）。
   // 国际站（api.minimax.io）不使用——密钥与模型订阅按站区分；测试可用该变量指向 mock。
@@ -150,6 +161,12 @@ const minimaxTranslator = new MiniMaxTranslator({
   baseUrl: config.minimaxBaseUrl,
   timeoutMs: config.minimaxTimeoutMs,
 });
+// Docling 解析实验台（Issue #30）：实验文件 tmp 存储 + 内存 run 记录；
+// 未配置解析服务时上传/浏览可用，运行请求 503。
+const workbenchStore = new WorkbenchStore({ root: config.workbenchDir });
+const workbenchRuns = doclingAdapter
+  ? new WorkbenchRunManager({ store: workbenchStore, adapter: doclingAdapter })
+  : null;
 const app = express();
 app.disable('x-powered-by');
 
@@ -897,6 +914,99 @@ app.delete('/api/documents/:id/pages/:page/translations', async (req, res, next)
   }
 });
 
+/* ---------------- Docling 解析实验台（Issue #30，独立于阅读器） ---------------- */
+
+// 实验台入口：独立页面（与阅读器 /reader 分离）。
+app.get('/workbench', (req, res) => {
+  res.sendFile(path.join(repoRoot, 'web', 'workbench.html'));
+});
+
+// 选择本地 PDF：原始字节流上传（同书库导入的传输方式），保存为实验 tmp 副本。
+// 不入书库：不写 documents.json / library/（实验数据与阅读器成果独立）。
+app.post(
+  '/api/workbench/documents',
+  express.raw({ type: () => true, limit: '512mb' }),
+  async (req, res, next) => {
+    try {
+      const { document, created } = await workbenchStore.importDocument(
+        req.body,
+        req.get('x-filename'),
+      );
+      res.status(created ? 201 : 200).json({ document, created });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.get('/api/workbench/documents/:id', (req, res) => {
+  const doc = workbenchStore.getDocument(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'workbench document not found' });
+  res.json({ document: workbenchStore.publicView(doc) });
+});
+
+// 实验文件副本字节流（内容寻址，字节永不变更，可长期缓存）。
+app.get('/api/workbench/documents/:id/file', (req, res) => {
+  const doc = workbenchStore.getDocument(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'workbench document not found' });
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.type('application/pdf');
+  res.sendFile(doc.filePath);
+});
+
+// 运行实验：只解析提交时绑定的当页（页码/配置在创建时固定）；一次只运行一个
+// 实验（运行中 409，不做排队）；失败后可直接再次运行。
+app.post('/api/workbench/runs', (req, res, next) => {
+  try {
+    if (!workbenchRuns) {
+      // 未配置解析服务：实验无法运行（上传与浏览不受影响）。
+      return res.status(503).json({ error: 'docling service not configured' });
+    }
+    const body = req.body ?? {};
+    if (!body.documentId || typeof body.documentId !== 'string') {
+      return res.status(400).json({ error: 'documentId is required' });
+    }
+    const record = workbenchRuns.createRun({
+      documentId: body.documentId,
+      page: body.page,
+      // 配置快照扩展点（#29）：客户端可携带本次实验配置；未提供时使用默认快照。
+      config: typeof body.config === 'object' && body.config !== null ? body.config : undefined,
+    });
+    res.status(202).json({
+      run: {
+        runId: record.runId,
+        documentId: record.documentId,
+        page: record.page,
+        status: record.status,
+        submittedAt: record.submittedAt,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 运行状态（轻量：不含结果块）：running → succeeded | failed（含原因与耗时）。
+app.get('/api/workbench/runs/:runId', (req, res, next) => {
+  try {
+    if (!workbenchRuns) return res.status(404).json({ error: 'workbench run not found' });
+    res.json(workbenchRuns.statusOf(req.params.runId));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 运行结果（仅成功后可得）：结果归属提交时的页（page）与配置快照（config），
+// 含最终内容块（blocks）与底层文字单元（textUnits，实际输出未提供时为空数组）。
+app.get('/api/workbench/runs/:runId/result', (req, res, next) => {
+  try {
+    if (!workbenchRuns) return res.status(404).json({ error: 'workbench run not found' });
+    res.json(workbenchRuns.resultOf(req.params.runId));
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'not found' });
 });
@@ -911,6 +1021,13 @@ app.use('/api', (err, req, res, next) => {
     const payload = { error: err.message };
     if (err.code) payload.code = err.code;
     return res.status(err.status ?? 400).json(payload);
+  }
+  // 实验台错误（Issue #30）：携带状态码与可选 code/activeRunId（409 时供客户端提示）。
+  if (err instanceof WorkbenchError) {
+    const payload = { error: err.message };
+    if (err.code) payload.code = err.code;
+    if (err.activeRunId) payload.runId = err.activeRunId;
+    return res.status(err.status).json(payload);
   }
   // 文档不存在（含删除竞态中的 setProgress/删除标记先行后的写入拒绝）：404。
   if (err.status === 404) {
@@ -932,6 +1049,7 @@ const server = app.listen(config.port, config.host, () => {
     `Readeva docling service: ${doclingAdapter ? config.doclingUrl : 'not configured'}`,
   );
   console.log(`Readeva dictionary dir: ${config.ecdictDir}`);
+  console.log(`Readeva workbench dir: ${config.workbenchDir}`);
   console.log(
     `Readeva translation service: ${minimaxTranslator.configured ? MINIMAX_MODEL : 'not configured (set MINIMAX_API_KEY)'}`,
   );

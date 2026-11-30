@@ -145,6 +145,21 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 4 | 删除后重新打开书库及重启不恢复 | 服务级：同数据目录重启 → 列表不含已删文档、元数据端点 404、磁盘成果不回来；未删文档成果照常保留；同内容重新导入为全新空文档（无残留解析/译文/位置——孤儿落盘文件不存在）。浏览器级：全新会话重开书库仍无该文档 |
 | 5 | 端点与成果包联动 | 服务级：删除后 18 个文档级端点逐一 404（元数据/副本/进度 GET+PUT/整本进度/会话/解析请求/状态/结果/重解析/阅读优先级/译文 GET+POST+DELETE/成果包导出/校验/导入/重复删除）；成果包导出/校验/导入 404（与 #10 联动） |
 
+### Docling 解析实验台：单页解析与 bbox 检查（Issue #30）
+
+文件：`tests/e2e/workbench-api.spec.js`（服务级）+ `tests/e2e/workbench-browser.spec.js`（浏览器级）。全部使用固定 mock Docling 结果（沿用 mock-docling 固定结果模式，新增 `workbench-page.json`：BOTTOMLEFT 坐标 + 列表项合并 + 缺位置单元 + furniture 单元；`picture-only-page.json`：无 texts → 底层不可用），不依赖真实外部服务；真实接入验证见下节。
+
+| # | 验收标准 | 用例与关键断言 |
+| --- | --- | --- |
+| 1 | 独立页面选择本地 PDF 并翻阅；翻页不触发解析，点击运行只提交当页 | 浏览器：`/workbench.html` 独立页面选择本地 PDF → PDF.js 渲染原页；连续翻页 + 跳页零解析提交（`convertCalls==0`）；跳到第 3 页点运行 → mock 仅收到 `page-3.pdf` 一次、`page-1.pdf` 零请求。服务级：上传返回 `{id, pageCount, sha256}`，运行提交单页字节流（sha256 = pdf-lib 抽取当页字节，filename `page-N.pdf`） |
+| 2 | 一次只运行一个实验，显示状态、耗时及失败原因，失败后可再次运行 | 服务级：mock 延迟下运行中二次请求 409 `{error, runId}`（不做排队，零新增转换），结束后可再次运行（提交顺序 page-1 → page-2）；`setFailPages` 注入失败 → 状态 `failed` + 原因 + `durationMs`，失败运行结果 404，解除注入后重试成功。浏览器：运行中徽标可见且运行按钮禁用；成功后展示服务端耗时（`耗时 … ms`）与归属页；失败徽标 + 失败原因可见、按钮恢复可用、再次运行成功 |
+| 3 | 运行绑定提交时的页面，运行中翻页不会把返回结果覆盖到其他页 | 服务级：run 记录页码创建后固定，结果负载携带归属页/配置快照/单页内容 sha256；多页运行互不串页（每轮恰好新增一次转换，结果 `page` 与提交页一致）。浏览器：mock 延迟下第 4 页运行中翻到第 5 页 → 第 5 页零覆盖框且提示「第 5 页还没有运行结果」，运行完成后状态卡仍显示「第 4 页解析成功 · 结果已归属第 4 页」、第 5 页不受影响；翻回第 4 页结果按归属页恢复展示；翻页期间零新增转换 |
+| 4 | 左侧原页覆盖最终内容块 bbox 与编号；点击高亮，右侧显示完整文字、类型和编号 | 浏览器：4 个带位置内容块 → 4 个带编号徽标的覆盖框（编号 1–4 各一）；点击覆盖框 → `.active` 高亮 + 右侧详情「第 2 块 · 段落 · 完整文字」；点击右侧列表项 → 原页对应框高亮、列表块完整文字逐项合并展示 |
+| 5 | 可切换底层文字单元 bbox 并检查文字；实际输出不可用时明确提示，缺位置不阻止文字检查 | 浏览器：切到底层文字单元 → 覆盖框按单元重建（7 单元中 6 个带位置，列表项独立成框、furniture 单元保留）；点击 furniture 框 → 类型 `page_footer · 版面装饰` + 完整文字；点击缺位置单元 → 无覆盖框可亮但右侧详情仍显示完整文字（`无位置（不阻止文字检查）`）；纯图片页（texts 空）→ 明确提示「本次解析输出未提供底层文字单元」，最终内容块仍可检查。服务级：`textUnits` 逐条（label/layer/bbox/text）与缺位置 `bbox:null` 契约；不可用由空数组表达 |
+| 6 | 复用已有 PDF 展示与单页提取能力；实验结果独立于正式阅读器 | 服务级：实验上传不入书库（书库列表为空、reader 端点 404、`library/` 目录为空、`parses/` 无实验目录）；实验副本落独立 tmp 目录且字节与上传一致；同内容重传同 id（幂等）；非 PDF/空上传 400（与书库导入同口径） |
+| 7 | 沿用 Playwright 和模拟 Docling 的浏览器流程验证；公开接口仅补充结果归属等必要检查 | 上全部用例均为真实浏览器/HTTP 操作，无内部函数调用；服务级仅覆盖结果归属、配置回显、参数校验（未知文档 404 / 页码越界 400 / 未知运行 404）、未配置解析服务 503（上传浏览不受影响）、重启后实验会话结束（内存注册表）但书库与解析存储仍零实验残留 |
+| 8 | 使用已有真实 Docling 环境及实际 PDF 验证，记录范围；不自行安装依赖/创建环境/下载模型 | 真实验证记录见 PR 描述（conda 环境 readeva，docling 2.153.0；Hans 的 215 页问题 PDF：bbox 全部 BOTTOMLEFT 且在页面边界内、文字结果与内容对应、底层文字单元可用；截图留档） |
+
 ## 真实 Docling 与 MiniMax 接入验证
 
 非自动化层，验收时以真实服务执行。**Docling**（脚本已入库：仓库根目录运行 `node scripts/verify-real-docling.mjs`，结果记录见 PR 描述）。**MiniMax（Issue #8）**：`node scripts/verify-real-minimax.mjs`（需环境变量 `MINIMAX_API_KEY`——中国站密钥；脚本以默认中国站地址 `https://api.minimax.cn/v1`、固定模型 MiniMax-M3.1-Flash 真实调用，导入指定 PDF 解析代表页，真实翻译块+选文、验证复用与重启恢复、浏览器真实链路截图留档 `.tmp/real-minimax-panel.png`；退出时 `taskkill /PID <pid> /T /F` 杀整棵进程树、探测 5001/8899 健康端口已不可达，无残留进程）。脚本不打印、不落盘密钥。结果记录见 PR 描述。脚本退出清理自证（Windows）：启动即以 `READEVA_VERIFY_PYTHON`（默认环境内 python.exe，绕过 conda 包装层）直连 docling，成功与异常退出路径均用 `taskkill /PID <pid> /T /F` 杀整棵进程树、等待子进程 exit（8s 超时）并探测 5001/8899 健康端口已不可达，防止 uvicorn 孙进程（~2GB）残留；端口仍可达时打警告（可能是外部遗留进程）：
@@ -173,4 +188,5 @@ npm test
 - `tests/fixtures/sample-a.pdf`（8 页）、`tests/fixtures/sample-b.pdf`（4 页）由 `scripts/make-fixtures.mjs`（pdf-lib）生成：带真实文字层、含标题/段落/表格/矢量图形页，创建日期固定。`npm run fixtures` 可再生成。
 - `tests/fixtures/docling/default-page.json`、`tests/fixtures/docling/page-3.json` 为固定 Docling 结果（DoclingDocument JSON）：标题/小节、段落（含缺位置样例）、无序/有序列表、4×3 表格（列头+数据）、内嵌 PNG 图片资源、furniture 页眉页脚（应被跳过）。
 - `tests/fixtures/docling/linkage-page.json`（双向联动样例页：全部块带位置，含 `BOTTOMLEFT` 坐标系样例）、`tests/fixtures/docling/broken-positions-page.json`（零尺寸无效 bbox 与缺位置样例）供联动用例使用。
+- `tests/fixtures/docling/workbench-page.json`（实验台样例页：BOTTOMLEFT 坐标、3 个列表项合并为 1 块但底层逐条保留、1 个缺位置单元、1 个 furniture 页脚单元）、`tests/fixtures/docling/picture-only-page.json`（纯图片页：`texts` 为空 → 底层文字单元不可用）供实验台用例使用。
 - `tests/fixtures/dict/ecdict-fixture.csv`（固定 ECDICT 样例 CSV，ECDICT 真实格式：13 列、引号包裹含逗号字段、字面 `\n` 分行、含空格/连字符/撇号/大写词条与重复行）由 `scripts/build-dictionary.mjs` 在词典用例中构建为临时词典目录，**不依赖真实数据文件**；真实数据准备见 README「词典数据准备」。

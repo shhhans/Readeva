@@ -13,8 +13,14 @@ import { PDFDocument } from 'pdf-lib';
  * 解析服务，并消费其返回的结构化内容（DoclingDocument JSON）。
  */
 
-const CONVERT_OPTIONS = {
-  // 仅需要结构化 JSON；图片以内嵌 data URI 随结果返回。
+/**
+ * 默认转换选项：仅需要结构化 JSON；图片以内嵌 data URI 随结果返回。
+ *
+ * 导出供实验台（Issue #30）复用为「默认实验配置快照」：每次运行以此为基础
+ * 合并实验提交的配置（DoclingAdapter.submitPage 的 options 参数），保证
+ * 实验台与阅读器共用同一条 docling-serve 兼容提交链路。
+ */
+export const CONVERT_OPTIONS = {
   to_formats: ['json'],
   image_export_mode: 'embedded',
 };
@@ -142,6 +148,28 @@ function makeBlock(index, block) {
 }
 
 /**
+ * 底层文字单元（Issue #30 实验台）：DoclingDocument `texts[]` 的逐条文字项——
+ * 适配层规范化前的最细文字粒度（列表项在此尚未合并、页眉页脚尚未剔除），
+ * 用于区分「提取缺失」与「归属/切分问题」。
+ *
+ * - 位置取 prov[0].bbox（缺位置不阻止文字检查，bbox 为 null）；
+ * - content_layer = furniture 的条目保留并标记（文字被归为版面装饰是
+ *   「最终内容块缺失」的常见原因，底层检查需要能看到它）。
+ */
+function normalizeTextUnits(doc, { pageNo }) {
+  const texts = Array.isArray(doc.texts) ? doc.texts : [];
+  return texts.map((item, index) => ({
+    id: `t${index}`,
+    order: index,
+    kind: 'text-unit',
+    text: typeof item?.text === 'string' ? item.text : '',
+    label: typeof item?.label === 'string' ? item.label : null,
+    layer: item?.content_layer === 'furniture' ? 'furniture' : 'body',
+    bbox: normalizeBbox(item?.prov, pageNo),
+  }));
+}
+
+/**
  * 把 DoclingDocument JSON 规范化为按阅读顺序排列的内容块列表。
  * 每块保留解析提供的结构、文字、资源及可用位置；缺少位置不阻止展示。
  */
@@ -246,7 +274,8 @@ export function normalizeDoclingDocument(doc, { pageNo }) {
   flushList();
 
   const blocksWithIds = blocks.map((block, index) => makeBlock(index, block));
-  return { blocks: blocksWithIds, parseId: computeParseId(blocksWithIds) };
+  const textUnits = normalizeTextUnits(doc, { pageNo });
+  return { blocks: blocksWithIds, textUnits, parseId: computeParseId(blocksWithIds) };
 }
 
 /* ---------------- 服务适配客户端 ---------------- */
@@ -283,12 +312,23 @@ export class DoclingAdapter {
     }
   }
 
-  /** 提交单页 PDF 字节流，返回 { taskId }。 */
-  async submitPage(pageBytes, { filename }) {
+  /** 提交单页 PDF 字节流，返回 { taskId }。
+   *
+   * options（Issue #30 扩展点）：本次提交的转换选项快照，与默认 CONVERT_OPTIONS
+   * 浅合并后逐字段进入 multipart 表单（数组值展开为重复字段，与 docling-serve
+   * 表单语义一致）。未提供时与阅读器行为完全一致。
+   */
+  async submitPage(pageBytes, { filename, options } = {}) {
+    const merged = { ...CONVERT_OPTIONS, ...(options ?? {}) };
     const form = new FormData();
     form.append('files', new Blob([pageBytes], { type: 'application/pdf' }), filename);
-    for (const [key, value] of Object.entries(CONVERT_OPTIONS)) {
-      form.append(key, value);
+    for (const [key, value] of Object.entries(merged)) {
+      if (value === undefined || value === null) continue;
+      if (Array.isArray(value)) {
+        for (const item of value) form.append(key, String(item));
+      } else {
+        form.append(key, String(value));
+      }
     }
     const task = await this.requestJson(
       `${this.baseUrl}/v1/convert/file/async`,
@@ -320,10 +360,11 @@ export class DoclingAdapter {
 
   /**
    * 解析一页：提交 → 轮询 → 取结果 → 规范化。
-   * 返回 { blocks, parseId, errors }；服务失败抛 DoclingServiceError。
+   * options：本次提交的转换选项快照（见 submitPage；实验台每次运行固定一份）。
+   * 返回 { blocks, textUnits, parseId, errors }；服务失败抛 DoclingServiceError。
    */
-  async parsePage(pageBytes, { filename, pageNo }) {
-    const { taskId } = await this.submitPage(pageBytes, { filename });
+  async parsePage(pageBytes, { filename, pageNo, options } = {}) {
+    const { taskId } = await this.submitPage(pageBytes, { filename, options });
     const deadline = Date.now() + this.timeoutMs;
     let taskStatus = 'pending';
     while (taskStatus !== 'success' && taskStatus !== 'failure') {
@@ -350,8 +391,8 @@ export class DoclingAdapter {
     if (!jsonContent) {
       throw new DoclingServiceError('docling result missing json_content');
     }
-    const { blocks, parseId } = normalizeDoclingDocument(jsonContent, { pageNo });
-    return { blocks, parseId, errors };
+    const { blocks, textUnits, parseId } = normalizeDoclingDocument(jsonContent, { pageNo });
+    return { blocks, textUnits, parseId, errors };
   }
 }
 
