@@ -46,6 +46,16 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 - 图片资源仅接受 data URI 或 http(s) URI；服务端本地路径等不可达资源以占位展示，内容块仍然保留。
 - 解析身份 `parseId = sha256(blocks)`：同一内容重新解析身份不变（为后续译文绑定提供稳定关联）。
 
+## 布局数据：Heron 原始区域与行级文字单元（Issue #35）
+
+解析服务（`docling_service/main.py`）在 DoclingDocument 之外额外输出布局扩展（线格式键 `json_content.readeva_layout`），服务端适配层规范化为页记录的 `layout` 字段（随解析自动持久，随成果包/重启恢复）：
+
+- **`regions[]`（原始区域）**：Heron 版面模型的**原始预测**（bbox/类别/置信度）。docling 流水线中 layout 后处理（置信度过滤、标签重映射、格子归属、按 cell 收紧 bbox）会用处理结果整体替换 `page.predictions.layout`，原始预测随即丢失——解析服务以组合包装在 layout 后处理模型入口先快照原始 clusters 再委托原模型，**后处理不得覆盖原始框**；原始框与最终条目 prov 框（后处理收紧后）是两套数据，分别表示。
+- **`textUnits[]`（文字单元）**：提取阶段行级文字（各自 bbox 与区域归属 `regionId`）。正文区域来自 docling 版面后处理的格子归属结果（cell 的主归属取「bbox 面积最小的声明 cluster」）；**表格区域的行级单元来自表格结构模型的 `table_cells`**（逐格展示、带自身 bbox，表格 cluster 的版面格子不重复出现）。未归属文字（含版面后处理创建的孤儿单元）`regionId: null`，排在全部有归属内容之后。
+- **区域与文字顺序**：区域沿用 Docling 阅读顺序（条目 → cluster 归属映射的首现顺序），未引用的原始预测垫后；区域内文字按提取顺序。furniture（page_header/page_footer/page_number）单独分层。
+- **向后兼容**：`layout` 是增量字段，`parseId` 仍只由 blocks 决定（译文绑定/成果包兼容）；旧解析记录与未产出布局扩展的解析服务（远端 docling-serve）返回 `layout: null`，客户端回退旧版块列表并提示可重新解析。
+- **阅读器（`web/parse-panel.js` / `web/page-linkage.js`）**：右栏重构为区域树——区域节点显示简洁类别（置信度/原始框在详情，不拼接全文），所属行级文字单元缩进一级；furniture 默认折叠，展开后可查看与定位；未映射到任何区域的块照常展示（缺位置内容不丢）。原页覆盖层为**双层**：区域层（原始框，蓝）+ 文字层（行级单元框，琥珀，更上层）——重叠处点击命中文字，区域框未被覆盖的部分（含边框带）与右侧区域节点仍可定位区域整体；悬浮仅双向高亮，点击才滚动另一侧；缩放/翻页后按当前渲染缩放重算（BOTTOMLEFT 按页面点高度翻转）。
+
 ## API
 
 | 方法 | 路径 | 说明 |
@@ -61,7 +71,7 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 | POST | `/api/documents/:id/pages/:page/parse` | **页解析请求**（幂等，兼作失败页显式重试）：未开始 → 202 后台解析；并发占满 → 202 `{status:"queued"}` 排队且置于队首；进行中 → 200；已完成 → 200 `{ reused: true }` 复用不重新解析；未配置解析服务 → 503 |
 | POST | `/api/documents/:id/pages/:page/reparse` | **重新解析请求**（Issue #9，强制重解析含已完成页）：已完成页 → 202 替换语义入队（成功后整体替换该页解析并清除旧绑定译文；失败保留原解析与译文，状态端点 `reparseFailed` 反馈）；未开始/失败页 → 等同显式解析请求 202；进行中 → 200 不重复启动；响应带 `reparse` 标记（替换语义是否生效）；并发占满时置顶排队（沿用 #5 调度）；未配置解析服务 → 503 |
 | GET | `/api/documents/:id/pages/:page/parse` | **任务状态**：`idle`（未开始）/ `queued`（已接受、队列中）/ `running`（已开始）/ `succeeded`（含 `parseId`）/ `failed`（含 `error`）；排队/进行中带 `reparse: true` 表示重新解析任务（Issue #9）；重新解析失败 → `failed` + `reparseFailed: true` + 保留的原 `parseId`（内存反馈，不落盘失败记录） |
-| GET | `/api/documents/:id/pages/:page/parse/result` | **结果获取**：按页返回 `{ parse: { parseId, blocks, meta } }`；仅成功后可得，否则 404 |
+| GET | `/api/documents/:id/pages/:page/parse/result` | **结果获取**：按页返回 `{ parse: { parseId, blocks, layout, meta } }`（`layout` 为 Issue #35 布局数据——原始区域/行级单元/归属；旧记录为 `null`）；仅成功后可得，否则 404 |
 | PUT | `/api/documents/:id/reading-position` | **阅读页优先级更新**（Issue #5）：`{ page }` → 服务端按「当前页及后续页优先，其余降级」重排未开始任务（显式请求置顶的页不降级），返回调度后的整本进度快照；未配置解析服务时 `{ scheduled: false }` |
 | GET | `/api/documents/:id/parse/progress` | **整本解析进度**（Issue #5）：逐页状态（idle/queued/running/succeeded/failed + `queuePosition` + 失败原因）+ 计数（succeeded/failed/running/queued/idle、total）；基于轻量状态索引构建（B1：不逐轮读盘解析内容块），服务重启后进度不丢。**进度轮询同时作为客户端会话心跳**（Issue #6） |
 | GET | `/api/documents/:id/session` | **客户端会话状态**（Issue #6）：`{ documentId, supported, lastSeen, graceMs, expired }`；**只读观察端点，不刷新 lastSeen**（测试/诊断用）；未配置解析服务时 `{ supported: false }` |
@@ -96,16 +106,16 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 - **前端呈现（收敛轮）**：右侧面板**不再有独立进度区**（逐页状态芯片已彻底移除）。单页解析状态、失败原因与显式重试**内联在内容列表**（状态徽标 + 失败原因 + 重试按钮）；整本进度只有**面板头部一处静态文本**（如「解析 12/215 · 失败 1」），在事件（派发/完成/失败/重试/翻页）时取一次快照更新，**阅读视图打开期间另以固定 8s 间隔慢刷新**（离开阅读视图即停止定时器；不引入秒级轮询、不重建逐页芯片）；未配置解析服务时界面无任何进度残留（仅一行静态提示）。
 - **头部进度刷新与失败页取舍**：慢刷新只取整本快照并更新头部文本，**不触发自愈重排**（自愈仍由事件式刷新驱动，调度语义不变）；每次快照（事件式或慢刷新）后都重新计时 → 相邻两次快照间隔 ≥ 8s（事件刚刷新过不会紧接着重复取数），避免头部文本长期过期。**失败页只计数**：头部不列出失败页码列表（逐页失败详情可查 `GET …/parse/progress` 的 `pages[]`），失败详情在对应页的内容列表内联条目里（状态徽标 + 失败原因 + 显式重试按钮）——取舍理由：头部保持单行静态文本，不引入逐页芯片/可展开列表，避免重建 DOM 与滚动干扰阅读。
 
-## 双向联动（Issue #4）
+## 双向联动（Issue #4，Issue #35 扩展双层）
 
 原页与内容块的对照阅读在纯前端实现（`web/page-linkage.js`），服务端无新增接口：
 
-- **覆盖层**：`#page-stage`（position relative）包住 canvas，`#page-overlay` 覆盖层内按内容块 bbox 叠加定位框 `.page-block-box`。bbox（PDF 点坐标）→ 渲染坐标的换算系数取「canvas CSS 尺寸 / 页面点尺寸」，与 devicePixelRatio 无关，天然跟随缩放（含「适配宽度」）；`coordOrigin=BOTTOMLEFT` 时按页面点高度翻转后映射到顶部原点。
+- **覆盖层**：`#page-stage`（position relative）包住 canvas，`#page-overlay` 覆盖层内按 bbox 叠加定位框。区域树模式下为**两层**：`.page-region-box`（Heron 原始区域框，蓝）与 `.page-text-box`（行级文字单元框，琥珀，z-index 更高——重叠处命中文字优先）；旧版解析成果回退单层 `.page-block-box`。各层内按面积从大到小追加（小框在后 → 同层内小框置于上层）。bbox（PDF 点坐标）→ 渲染坐标的换算系数取「canvas CSS 尺寸 / 页面点尺寸」，与 devicePixelRatio 无关，天然跟随缩放（含「适配宽度」）；`coordOrigin=BOTTOMLEFT` 时按页面点高度翻转后映射到顶部原点。
 - **滚动布局契约**：`#viewer` 用 `justify-content: flex-start` + `align-items: flex-start`、`#page-stage` 用 `margin: 0 auto`——画布宽/高于可视区时只向右/向下溢出，起始侧始终可达（居中溢出会使起始侧落在可滚动区之外，scrollLeft/scrollTop 无法为负，主动定位会静默失效）；不拉伸 stage 保证覆盖层贴合 canvas 实际尺寸。
 - **主动定位滚动**：直接设 `viewer.scrollTop/scrollLeft`（`#viewer`）与 `content.scrollTop`（右侧面板）居中目标元素，不用 `scrollIntoView`（可能连带滚动外层文档）。
 - **组件间零耦合**：数据全部经 DOM 与事件流转——渲染完成后 `PdfViewer` 在 `#viewer` 上派发 `pdf-rendered`（携带 page/zoom/页面点尺寸）；`ParsePanel` 渲染内容后派发 `parse-blocks-changed`，内容块带 `data-bbox`（原始 bbox JSON）。联动层监听两类事件重建覆盖框，翻页/缩放后位置自动重算，选中态跨缩放保留、跨翻页重置。
-- **双向交互**：悬浮右侧内容块 ↔ 悬浮原页覆盖框互相高亮（`.hot`）；点击右侧块 → 原页滚动定位到对应区域，点击覆盖框 → 右侧滚动定位到对应块（`.active` 选中态独占）。
-- **失败语义**：位置不可用（`bbox: null` 或无效坐标，如零尺寸/出页）的内容块照常展示、无覆盖框；悬浮静默（无框可亮即无操作）；主动定位失败给 `#locate-toast` 短提示（约 3s 自动消失），均不报错、不打断阅读。
+- **双向交互**：悬浮右侧内容（区域节点/文字单元/旧版块）↔ 悬浮原页对应覆盖框互相高亮（`.hot`）；点击右侧内容 → 原页滚动定位到对应对象，点击覆盖框 → 右侧滚动定位到对应内容（`.active` 选中态独占，选中对象强化高亮）。**悬浮仅高亮、点击才滚动**（Issue #35）。
+- **失败语义**：位置不可用（`bbox: null` 或无效坐标，如零尺寸/出页）的内容照常展示、无覆盖框；悬浮静默（无框可亮即无操作）；主动定位失败给 `#locate-toast` 短提示（约 3s 自动消失），均不报错、不打断阅读。
 
 ## 客户端会话、宽限期与重连恢复（Issue #6）
 

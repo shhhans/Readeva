@@ -532,6 +532,9 @@ app.get('/api/documents/:id/pages/:page/parse/result', (req, res) => {
       status: record.status,
       parseId: record.parseId,
       blocks: record.blocks,
+      // Issue #35 布局数据（区域树 + 行级文字单元）；旧记录无此字段 → null，
+      // 客户端以旧版块列表呈现并提示可重新解析。
+      layout: record.layout ?? null,
       meta,
       updatedAt: record.updatedAt,
     },

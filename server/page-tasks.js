@@ -653,6 +653,7 @@ export class ParseTaskManager {
     await this.persistParseResult(docId, page, {
       parseId: result.parseId,
       blocks: result.blocks,
+      layout: result.layout ?? null,
       meta: this.buildParseMeta(requestedAt, result, pageBytes),
     });
     return result;
@@ -683,6 +684,7 @@ export class ParseTaskManager {
         await this.store.saveResult(docId, page, {
           parseId: result.parseId,
           blocks: result.blocks,
+          layout: result.layout ?? null,
           meta: this.buildParseMeta(requestedAt, result, pageBytes),
         });
         if (previousParseId && previousParseId !== result.parseId) {

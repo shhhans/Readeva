@@ -153,6 +153,93 @@ async function cleanup(label) {
   return results.every(Boolean);
 }
 
+/**
+ * Issue #35 布局验证（验收 12）：原始框保留、表格文字提取、坐标归属。
+ * 返回证据对象（记录进 PR）；核心契约不满足时抛错。
+ */
+function verifyLayout(parse, { page }) {
+  const layout = parse.layout;
+  if (!layout || !Array.isArray(layout.regions)) {
+    throw new Error(`page ${page}: layout data missing (Heron raw regions not preserved)`);
+  }
+  const regions = layout.regions;
+  if (regions.length === 0) throw new Error(`page ${page}: no raw regions`);
+  for (const region of regions) {
+    if (typeof region.label !== 'string' || region.label.length === 0) {
+      throw new Error(`page ${page}: region ${region.id} missing label`);
+    }
+    if (typeof region.confidence !== 'number' || region.confidence < 0 || region.confidence > 1) {
+      throw new Error(`page ${page}: region ${region.id} confidence out of range: ${region.confidence}`);
+    }
+    const bbox = region.bbox;
+    if (!bbox || ![bbox.l, bbox.t, bbox.r, bbox.b].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      throw new Error(`page ${page}: region ${region.id} has no usable raw bbox`);
+    }
+    if (!(bbox.r > bbox.l) || !(bbox.coordOrigin === 'BOTTOMLEFT' ? bbox.t > bbox.b : bbox.b > bbox.t)) {
+      throw new Error(`page ${page}: region ${region.id} degenerate bbox ${JSON.stringify(bbox)}`);
+    }
+  }
+
+  // 原始框保留：原始区域框与后处理后的条目 prov 框是两套数据。
+  const provBoxes = new Set(
+    parse.blocks.filter((b) => b.bbox).map((b) => JSON.stringify([b.bbox.l, b.bbox.t, b.bbox.r, b.bbox.b])),
+  );
+  const rawBoxes = regions.filter((r) => r.bbox).map((r) => JSON.stringify([r.bbox.l, r.bbox.t, r.bbox.r, r.bbox.b]));
+  const rawNotInProv = rawBoxes.filter((box) => !provBoxes.has(box)).length;
+  if (rawNotInProv === 0) {
+    throw new Error(`page ${page}: raw region boxes identical to post-processed prov boxes (raw boxes overwritten)`);
+  }
+
+  const units = layout.textUnits ?? [];
+  // 坐标归属：有归属单元的 bbox 与其区域 bbox 相交（证据记录，不硬断言阈值）。
+  const regionById = new Map(regions.map((r) => [r.id, r]));
+  let assigned = 0;
+  let intersecting = 0;
+  for (const unit of units) {
+    if (!unit.regionId || !unit.bbox) continue;
+    assigned += 1;
+    const region = regionById.get(unit.regionId);
+    if (!region?.bbox) continue;
+    const overlap =
+      Math.min(unit.bbox.r, region.bbox.r) - Math.max(unit.bbox.l, region.bbox.l) > 0 &&
+      Math.min(Math.max(unit.bbox.t, unit.bbox.b), Math.max(region.bbox.t, region.bbox.b)) -
+        Math.max(Math.min(unit.bbox.t, unit.bbox.b), Math.min(region.bbox.t, region.bbox.b)) >
+      0;
+    if (overlap) intersecting += 1;
+  }
+
+  // 表格文字提取：表格块映射的区域必须携带行级文字单元（来自 table_cells）。
+  const tableBlock = parse.blocks.find((b) => b.kind === 'table' && b.rows?.length);
+  let tableEvidence = 'no table block on page';
+  if (tableBlock) {
+    const tableRegion = regions.find(
+      (r) => (r.label === 'table' || r.label === 'document_index') && (r.blockIds ?? []).includes(tableBlock.id),
+    );
+    if (!tableRegion) throw new Error(`page ${page}: table block ${tableBlock.id} not mapped to a table region`);
+    const tableUnits = units.filter((u) => u.regionId === tableRegion.id);
+    if (tableUnits.length === 0) throw new Error(`page ${page}: table region has no text units`);
+    const flat = tableBlock.rows.flat().filter((t) => t && t.trim());
+    const missing = flat.filter((cellText) => !tableUnits.some((u) => u.text.trim() === cellText.trim()));
+    if (missing.length > 0) {
+      throw new Error(`page ${page}: table text units missing cell texts: ${missing.slice(0, 3).join(' | ')}`);
+    }
+    tableEvidence = `table region ${tableRegion.id}: ${tableUnits.length} units cover all ${flat.length} grid cells`;
+  }
+
+  const evidence = {
+    page,
+    regions: regions.length,
+    regionLayers: regions.reduce((acc, r) => ((acc[r.layer] = (acc[r.layer] ?? 0) + 1), acc), {}),
+    rawBoxesNotInProv: `${rawNotInProv}/${rawBoxes.length}`,
+    textUnits: units.length,
+    unassignedUnits: units.filter((u) => !u.regionId).length,
+    assignedUnitsIntersectingRegion: assigned > 0 ? `${intersecting}/${assigned}` : 'n/a',
+    table: tableEvidence,
+  };
+  log(`page ${page} layout: ${JSON.stringify(evidence)}`);
+  return evidence;
+}
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'readeva-real-'));
   log('data dir:', dataDir);
@@ -223,6 +310,7 @@ async function main() {
   // 4. parse representative pages
   const parseIds = {};
   const parseMeta = {};
+  const layoutEvidence = {};
   for (const page of PAGES) {
     const startRes = await request(base, `/api/documents/${docId}/pages/${page}/parse`, { method: 'POST' });
     if (startRes.status !== 202 && startRes.status !== 200) {
@@ -258,6 +346,9 @@ async function main() {
       table ? `tableRows=${table.rows.length}` : '',
       image ? `imageUri=${image.image.uri.slice(0, 30)}…` : '',
       `noPos=${missingPos}`);
+
+    // ---- Issue #35 布局验证：原始框保留 / 行级单元 / 表格文字 / 坐标归属 ----
+    layoutEvidence[page] = verifyLayout(parse, { page });
   }
 
   // 5. restart Readeva service → 已完成页直接恢复，不重新解析
@@ -273,6 +364,12 @@ async function main() {
     if (result.body.parse.parseId !== parseIds[page]) throw new Error(`page ${page} parseId changed after restart`);
     if (result.body.parse.meta.completedAt !== parseMeta[page].completedAt) {
       throw new Error(`page ${page} was re-parsed after restart (completedAt changed)`);
+    }
+    // Issue #35：布局数据（原始区域/行级单元）随页记录重启恢复。
+    const before = layoutEvidence[page];
+    const after = result.body.parse.layout;
+    if (!after || after.regions?.length !== before.regions || after.textUnits?.length !== before.textUnits) {
+      throw new Error(`page ${page}: layout data not restored after restart`);
     }
   }
   const convertsBefore = (doclingSink.out + doclingSink.err).match(/convert\/file\/async/g)?.length ?? 0;
@@ -293,30 +390,38 @@ async function main() {
   const blockCount = await page.locator('#parse-content .parse-block').count();
   log(`browser: page=${await page.locator('#viewer').getAttribute('data-page')} heading=${headingText?.trim().slice(0, 50)} blocks=${blockCount}`);
 
-  // 7. 双向联动（Issue #4）在真实解析数据上的验证：
-  //    覆盖框数量 = 带 bbox 的块数；悬浮右侧块 → 原页对应区域高亮。
+  // 7. 双向联动（Issue #4）与区域树/双层框（Issue #35）在真实解析数据上的验证：
+  //    区域节点/行级单元/双层覆盖框齐备；悬浮右侧块 → 原页对应区域高亮。
   await page.waitForFunction(
-    () => document.querySelectorAll('#page-overlay .page-block-box').length > 0,
+    () => document.querySelectorAll('#page-overlay .page-region-box').length > 0,
     null,
     { timeout: 10_000 },
   );
-  const boxCount = await page.locator('#page-overlay .page-block-box').count();
-  const positionedCount = await page.locator('#parse-content .parse-block[data-bbox]').count();
-  if (boxCount !== positionedCount) {
-    throw new Error(`overlay boxes (${boxCount}) != positioned blocks (${positionedCount})`);
+  const regionNodeCount = await page.locator('#parse-content .parse-region').count();
+  const regionBoxCount = await page.locator('#page-overlay .page-region-box').count();
+  const unitCount = await page.locator('#parse-content .parse-text-unit').count();
+  const textBoxCount = await page.locator('#page-overlay .page-text-box').count();
+  if (regionNodeCount === 0 || unitCount === 0) {
+    throw new Error(`region tree empty: regions=${regionNodeCount} units=${unitCount}`);
   }
-  log(`linkage: overlay boxes=${boxCount} = positioned blocks=${positionedCount}`);
+  if (regionBoxCount === 0 || textBoxCount === 0) {
+    throw new Error(`overlay layers empty: regionBoxes=${regionBoxCount} textBoxes=${textBoxCount}`);
+  }
+  if (regionNodeCount !== regionBoxCount) {
+    throw new Error(`region nodes (${regionNodeCount}) != region boxes (${regionBoxCount})`);
+  }
+  log(`region tree: regionNodes=${regionNodeCount} regionBoxes=${regionBoxCount} textUnits=${unitCount} textBoxes=${textBoxCount}`);
   const firstBlockId = await page
-    .locator('#parse-content .parse-block[data-bbox]')
+    .locator('#parse-content .parse-region[data-bbox]')
     .first()
-    .getAttribute('data-block-id');
-  await page.locator(`#parse-content .parse-block[data-block-id="${firstBlockId}"]`).hover();
+    .getAttribute('data-region-id');
+  await page.locator(`#parse-content .parse-region[data-region-id="${firstBlockId}"] .region-label`).hover();
   await page.waitForFunction(
-    (id) => document.querySelector(`#page-overlay .page-block-box[data-block-id="${id}"]`)?.classList.contains('hot'),
+    (id) => document.querySelector(`#page-overlay .page-region-box[data-region-id="${id}"]`)?.classList.contains('hot'),
     firstBlockId,
     { timeout: 5_000 },
   );
-  log(`linkage: hover block ${firstBlockId} → page box highlighted`);
+  log(`linkage: hover region ${firstBlockId} → page region box highlighted`);
 
   fs.mkdirSync(path.join(REPO, '.tmp'), { recursive: true });
   await page.screenshot({ path: path.join(REPO, '.tmp', 'real-docling-panel.png'), fullPage: false });

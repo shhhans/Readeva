@@ -31,6 +31,35 @@ const STATE_LABELS = {
 };
 
 /**
+ * Heron 区域类别 → 简洁类别名（Issue #35：区域节点只显示简洁类别，
+ * 置信度等识别信息置于详情，不拼接全文）。
+ */
+const REGION_CATEGORIES = {
+  title: '标题',
+  section_header: '小节标题',
+  paragraph: '段落',
+  text: '段落',
+  list_item: '列表项',
+  table: '表格',
+  document_index: '目录',
+  picture: '图片',
+  caption: '图注',
+  footnote: '脚注',
+  code: '代码',
+  formula: '公式',
+  page_header: '页眉',
+  page_footer: '页脚',
+  page_number: '页码',
+  key_value_region: '键值区域',
+  form: '表单',
+  checkbox_selected: '勾选框',
+  checkbox_unselected: '勾选框',
+};
+
+/** 可整块翻译的块类型（与旧版块按钮一致；图片等无文本块不提供）。 */
+const TRANSLATABLE_KINDS = new Set(['heading', 'paragraph', 'list', 'table']);
+
+/**
  * 阅读视图右侧面板：展示当前页解析状态与结构化内容。
  *
  * - 原页立即打开，面板独立异步加载，不阻塞阅读；
@@ -494,14 +523,34 @@ export class ParsePanel {
     // keepState（重新解析失败，Issue #9）：保留失败状态条目，仅渲染保留的原解析内容。
     if (!keepState) this.setState('succeeded');
     this.parseId = result.parseId ?? null;
-    this.renderBlocks(result.blocks);
+    this.renderResult(result);
     // 完成事件：刷新一次整体进度。
     this.refreshSummary();
   }
 
-  renderBlocks(blocks) {
+  /**
+   * 结果渲染分发（Issue #35）：解析记录携带布局数据（Heron 原始区域 + 行级文字
+   * 单元）时渲染区域树；旧版解析成果继续以块列表呈现，并提示可重新解析。
+   */
+  renderResult(result) {
+    if (result?.layout && Array.isArray(result.layout.regions)) {
+      this.renderTree(result.layout, result.blocks ?? []);
+    } else {
+      this.renderBlocks(result?.blocks ?? [], { legacyHint: true });
+    }
+  }
+
+  renderBlocks(blocks, { legacyHint = false } = {}) {
     this.clearContent();
     const fragment = document.createDocumentFragment();
+    if (legacyHint) {
+      // 旧版解析成果（无布局数据）：可读性保持，提示可重新解析获得区域树视图。
+      const hint = document.createElement('p');
+      hint.className = 'parse-legacy-hint';
+      hint.textContent =
+        '旧版解析结果：缺少行级文字与原始区域数据，可重新解析本页以获得区域树视图。';
+      fragment.append(hint);
+    }
     let count = 0;
     for (const block of blocks ?? []) {
       const node = this.renderBlock(block);
@@ -518,6 +567,257 @@ export class ParsePanel {
     }
     this.blocksEl.append(fragment);
     this.notifyBlocksChanged();
+  }
+
+  /* ---------------- 区域树（Issue #35） ---------------- */
+
+  /**
+   * 区域树渲染：右侧以「区域节点 → 行级文字单元（缩进一级）」组织（验收 2/3/4）：
+   * - 区域沿用 Docling 阅读顺序；区域节点只显示简洁类别，置信度等在详情；
+   * - furniture（页眉/页脚/页码等）默认折叠，展开后可查看与定位；
+   * - 未归属文字统一放在有归属内容之后；
+   * - 未映射到任何区域的块照常展示（缺位置内容不丢，沿用既有块渲染）。
+   */
+  renderTree(layout, blocks) {
+    this.clearContent();
+    const fragment = document.createDocumentFragment();
+    const regions = Array.isArray(layout.regions) ? layout.regions : [];
+    const units = Array.isArray(layout.textUnits) ? layout.textUnits : [];
+    const blocksById = new Map((blocks ?? []).map((block) => [block?.id, block]));
+    const unitsByRegionId = new Map();
+    const unassignedUnits = [];
+    for (const unit of units) {
+      if (!unit) continue;
+      if (unit.regionId) {
+        const list = unitsByRegionId.get(unit.regionId) ?? [];
+        list.push(unit);
+        unitsByRegionId.set(unit.regionId, list);
+      } else {
+        unassignedUnits.push(unit);
+      }
+    }
+    const mappedBlockIds = new Set(
+      regions.flatMap((region) => region?.blockIds ?? []),
+    );
+    // 同一块只在首个映射区域/单元上提供翻译入口（列表块可跨多个区域）。
+    this.treeSeenBlockIds = new Set();
+
+    const furnitureRegions = regions.filter((region) => region?.layer === 'furniture');
+    const bodyRegions = regions.filter((region) => region?.layer !== 'furniture');
+    if (furnitureRegions.length > 0) {
+      fragment.append(this.renderFurnitureGroup(furnitureRegions, unitsByRegionId));
+    }
+    for (const region of bodyRegions) {
+      fragment.append(this.renderRegionNode(region, unitsByRegionId, blocksById));
+    }
+    if (unassignedUnits.length > 0) {
+      fragment.append(this.renderUnassignedGroup(unassignedUnits, blocksById));
+    }
+    // 未归属到任何区域的块照常展示（缺位置内容仍可阅读查询，Issue #1 契约）。
+    for (const block of blocks ?? []) {
+      if (mappedBlockIds.has(block?.id)) continue;
+      const node = this.renderBlock(block);
+      if (node) fragment.append(node);
+    }
+    if (fragment.childElementCount === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'parse-empty';
+      empty.textContent = '本页没有可展示的解析内容。';
+      fragment.append(empty);
+    }
+    this.blocksEl.append(fragment);
+    this.treeSeenBlockIds = null;
+    this.notifyBlocksChanged();
+  }
+
+  regionCategory(label) {
+    return REGION_CATEGORIES[label] ?? (label || '区域');
+  }
+
+  /** 区域节点：简洁类别 + 详情（置信度/原始框）+ 行级文字单元缩进展示。 */
+  renderRegionNode(region, unitsByRegionId, blocksById) {
+    const el = document.createElement('div');
+    el.className = `parse-region parse-region-${region.layer === 'furniture' ? 'furniture' : 'body'}`;
+    el.dataset.regionId = region.id ?? '';
+    el.dataset.kind = 'region';
+    el.dataset.regionLabel = region.label ?? '';
+    el.dataset.hasPosition = region.bbox ? 'true' : 'false';
+    if (region.bbox) el.dataset.bbox = JSON.stringify(region.bbox);
+    if (typeof region.confidence === 'number') {
+      el.dataset.confidence = String(region.confidence);
+    }
+    const blockIds = Array.isArray(region.blockIds) ? region.blockIds : [];
+    if (blockIds.length > 0) el.dataset.blockIds = JSON.stringify(blockIds);
+    const primaryBlockId = blockIds[0] ?? null;
+    // 译文锚点：translator 据此把译文卡片放到对应区域旁。
+    if (primaryBlockId) el.dataset.blockId = primaryBlockId;
+
+    const head = document.createElement('div');
+    head.className = 'region-head';
+    const label = document.createElement('span');
+    label.className = 'region-label';
+    label.textContent = this.regionCategory(region.label);
+    head.append(label);
+
+    // 置信度等识别信息置于详情（默认收起）：不重复拼接全文。
+    const infoButton = document.createElement('button');
+    infoButton.type = 'button';
+    infoButton.className = 'region-info-button';
+    infoButton.textContent = '详情';
+    infoButton.title = '区域识别详情（Heron 原始预测）';
+    const details = this.renderRegionDetails(region);
+    infoButton.addEventListener('click', (event) => {
+      event.stopPropagation(); // 不触发联动定位
+      details.hidden = !details.hidden;
+    });
+    head.append(infoButton);
+
+    // 翻译入口：区域首要块可翻译且尚未提供过时（与旧块按钮同构，translator 复用）。
+    if (
+      primaryBlockId &&
+      !this.treeSeenBlockIds.has(primaryBlockId) &&
+      TRANSLATABLE_KINDS.has(blocksById.get(primaryBlockId)?.kind)
+    ) {
+      this.treeSeenBlockIds.add(primaryBlockId);
+      const translate = document.createElement('button');
+      translate.type = 'button';
+      translate.className = 'block-translate-button';
+      translate.textContent = '翻译';
+      translate.title = '翻译此区域内容（MiniMax-M3.1-Flash → 中文）';
+      translate.dataset.translateBlockButton = 'true';
+      head.append(translate);
+    }
+    el.append(head, details);
+
+    const unitsEl = document.createElement('div');
+    unitsEl.className = 'region-units';
+    for (const unit of unitsByRegionId.get(region.id) ?? []) {
+      unitsEl.append(this.renderTextUnit(unit, blocksById));
+    }
+    if (unitsEl.childElementCount === 0) {
+      const none = document.createElement('p');
+      none.className = 'region-no-units';
+      none.textContent = '（此区域没有提取到行级文字）';
+      unitsEl.append(none);
+    }
+    el.append(unitsEl);
+    // 图片资源随图片区域继续展示（图文裁剪/展开属后续任务；本任务保持图片可读）。
+    for (const blockId of blockIds) {
+      const block = blocksById.get(blockId);
+      if (block?.kind === 'image') el.append(this.renderImage(block));
+    }
+    return el;
+  }
+
+  /** 区域详情：Heron 原始类别、置信度与原始框（验收 1/3：后处理不覆盖原始框）。 */
+  renderRegionDetails(region) {
+    const details = document.createElement('div');
+    details.className = 'region-details';
+    details.hidden = true;
+    const parts = [`类别 ${region.label ?? '?'}`];
+    if (typeof region.confidence === 'number') {
+      parts.push(`置信度 ${(region.confidence * 100).toFixed(1)}%`);
+    }
+    if (region.bbox) {
+      const { l, t, r, b } = region.bbox;
+      parts.push(`原始框 (${l}, ${t}) – (${r}, ${b})${region.bbox.coordOrigin ? ` · ${region.bbox.coordOrigin}` : ''}`);
+    } else {
+      parts.push('无可用位置');
+    }
+    details.textContent = parts.join(' · ');
+    return details;
+  }
+
+  /** 行级文字单元（提取阶段原始行边界；自身 bbox 参与原页文字层联动）。 */
+  renderTextUnit(unit, blocksById) {
+    const el = document.createElement('div');
+    el.className = 'parse-text-unit';
+    el.dataset.textUnitId = unit.id ?? '';
+    el.dataset.kind = 'text-unit';
+    if (unit.regionId) el.dataset.regionId = unit.regionId;
+    el.dataset.hasPosition = unit.bbox ? 'true' : 'false';
+    if (unit.bbox) el.dataset.bbox = JSON.stringify(unit.bbox);
+    const blockId = unit.blockId ?? null;
+    if (blockId) el.dataset.blockId = blockId;
+    const text = document.createElement('span');
+    text.className = 'unit-text';
+    text.textContent = unit.text ?? '';
+    el.append(text);
+    // 未归属文字的块没有区域节点承载翻译按钮：单元自身提供（同一块仅首个单元提供）。
+    if (
+      !unit.regionId &&
+      blockId &&
+      !this.treeSeenBlockIds.has(blockId) &&
+      TRANSLATABLE_KINDS.has(blocksById?.get(blockId)?.kind)
+    ) {
+      this.treeSeenBlockIds.add(blockId);
+      const translate = document.createElement('button');
+      translate.type = 'button';
+      translate.className = 'block-translate-button';
+      translate.textContent = '翻译';
+      translate.title = '翻译此内容（MiniMax-M3.1-Flash → 中文）';
+      translate.dataset.translateBlockButton = 'true';
+      el.append(translate);
+    }
+    return el;
+  }
+
+  /** furniture 层（页眉/页脚/页码等）：默认折叠，展开后可查看与定位（验收 5）。 */
+  renderFurnitureGroup(regions, unitsByRegionId) {
+    const section = document.createElement('section');
+    section.className = 'parse-layer parse-furniture';
+    section.dataset.layer = 'furniture';
+    section.dataset.collapsed = 'true';
+    const unitCount = regions.reduce(
+      (sum, region) => sum + (unitsByRegionId.get(region.id)?.length ?? 0),
+      0,
+    );
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'layer-toggle';
+    toggle.setAttribute('aria-expanded', 'false');
+    const title = document.createElement('span');
+    title.className = 'layer-title';
+    title.textContent = '版面装饰（页眉页脚 / 页码）';
+    const count = document.createElement('span');
+    count.className = 'layer-count';
+    count.textContent = `${regions.length} 个区域 · ${unitCount} 行文字`;
+    const chevron = document.createElement('span');
+    chevron.className = 'layer-chevron';
+    chevron.textContent = '▸';
+    toggle.append(title, count, chevron);
+    const body = document.createElement('div');
+    body.className = 'layer-body';
+    body.hidden = true;
+    toggle.addEventListener('click', () => {
+      const collapsed = section.dataset.collapsed === 'true';
+      section.dataset.collapsed = collapsed ? 'false' : 'true';
+      body.hidden = !collapsed;
+      toggle.setAttribute('aria-expanded', collapsed ? 'true' : 'false');
+      chevron.textContent = collapsed ? '▾' : '▸';
+    });
+    for (const region of regions) {
+      body.append(this.renderRegionNode(region, unitsByRegionId, new Map()));
+    }
+    section.append(toggle, body);
+    return section;
+  }
+
+  /** 未归属文字组：统一放在有归属内容之后（验收 4）。 */
+  renderUnassignedGroup(units, blocksById) {
+    const section = document.createElement('section');
+    section.className = 'parse-layer parse-unassigned';
+    section.dataset.layer = 'unassigned';
+    const title = document.createElement('div');
+    title.className = 'layer-title';
+    title.textContent = '未归属文字';
+    const body = document.createElement('div');
+    body.className = 'layer-body';
+    for (const unit of units) {
+      body.append(this.renderTextUnit(unit, blocksById));
+    }
+    section.append(title, body);
+    return section;
   }
 
   renderBlock(block) {

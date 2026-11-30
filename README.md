@@ -105,7 +105,7 @@ data/
   documents.json              # 文档元数据（名称、页数、大小、内容身份、上次阅读）
   library/<sha256>.pdf        # PDF 副本（内容寻址，字节不变）
   progress/<sha256>.json      # 每份文档的阅读位置 { page, zoom, updatedAt }
-  parses/<sha256>/page-N.json # 每页解析记录（解析身份、内容块、可用位置、元信息/失败原因）
+  parses/<sha256>/page-N.json # 每页解析记录（解析身份、内容块、布局数据（Issue #35：Heron 原始区域 + 行级文字单元）、可用位置、元信息/失败原因）
   parses/<sha256>/index.json   # 每文档状态索引（状态字段 + 页文件 mtime/size 快照，冷启动免首轮逐页读全量）
   translations/<sha256>/<parseId>.json # 译文（按文档 + 页解析身份绑定：来源块 id 或归一化选文 sha256 + 目标语言；页替换后旧 parseId 文件被清除）
   dict/src/ecdict.csv         # Hans 下载的 ECDICT 词条 CSV（构建输入，不参与运行时）
@@ -167,7 +167,7 @@ npm run fixtures
 
 - `server/` —— 独立服务进程（Node/Express）：书库 API（导入、列表、文件、阅读位置）+ **页解析 API（请求/状态/结果、阅读页优先级更新、整本进度、客户端会话状态，Docling 服务适配层与调度器）** + **ECDICT 离线词典查询 API（`server/dictionary.js`：内存索引二分 + 词条文件切片，纯本地不访问网络）** + **翻译 API（`server/minimax.js` MiniMax 中国站适配层 + `server/translations.js` 译文存储：按文档+parseId+来源+目标语言键控，事务式保存与复用）** + 托管静态前端 + PDF.js 资源。接口契约不依赖客户端与服务共享文件路径（上传字节流、按 URL 取回文件、解析发送单页字节流）。
 - `docling_service/` —— 独立 Docling 解析服务（Python/FastAPI，本机 conda 环境 `readeva`）：包装 docling 库，实现 docling-serve 兼容线协议（异步提交/状态轮询/结果获取），无状态，可被远端 docling-serve 或其他兼容服务替换。
-- `web/` —— 浏览器应用（原生 ES Modules + PDF.js）：书库视图、阅读视图（原页 + 右侧解析面板 + bbox 覆盖层双向联动 + 面板头部整本进度静态文本（事件更新 + 阅读期间 8s 慢刷新） + 内容列表内联的单页状态（含**重新解析入口**与重解析状态/失败反馈） + **选词工具条与词典结果卡片（`web/dictionary.js`）** + **块翻译按钮与译文展示（`web/translator.js`，同页解析身份变化时自动清空旧译文卡片）**）、阅读位置自动保存/恢复、解析状态与结构化内容展示。
+- `web/` —— 浏览器应用（原生 ES Modules + PDF.js）：书库视图、阅读视图（原页 + 右侧解析面板 + bbox 覆盖层双向联动 + 面板头部整本进度静态文本（事件更新 + 阅读期间 8s 慢刷新） + 内容列表内联的单页状态（含**重新解析入口**与重解析状态/失败反馈） + **区域树与行级文字单元（Issue #35：区域节点简洁类别、置信度在详情；正文/表格逐行文字单元；furniture 默认折叠；未归属文字垫后；原页区域框+文字框双层定位）** + **选词工具条与词典结果卡片（`web/dictionary.js`）** + **块翻译按钮与译文展示（`web/translator.js`，同页解析身份变化时自动清空旧译文卡片）**）、阅读位置自动保存/恢复、解析状态与结构化内容展示；旧版解析成果（无布局数据）回退块列表展示并提示可重新解析。
 - 后续任务（成果包导入导出等）将在同一服务进程内扩展端点。
 
 详见 [docs/architecture.md](docs/architecture.md)。
