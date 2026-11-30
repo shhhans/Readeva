@@ -186,3 +186,41 @@ export function importBundle(id, file, mode) {
     body: file,
   });
 }
+
+/* ---------------- Docling 解析实验台（Issue #30，独立于阅读器） ---------------- */
+
+/**
+ * 上传本地 PDF 到实验台（独立 tmp 副本，不入书库）。
+ * 返回 { document: { id, name, pageCount, sizeBytes, sha256 }, created }。
+ */
+export function uploadWorkbenchDocument(file) {
+  return request('/api/workbench/documents', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/pdf',
+      'x-filename': encodeURIComponent(file.name),
+    },
+    body: file,
+  });
+}
+
+/** 实验文件副本地址（PDF.js 渲染原页用）。 */
+export const workbenchFileUrl = (id) => `${getServiceBase()}/api/workbench/documents/${id}/file`;
+
+/**
+ * 运行实验：只解析提交时指定的页（一次只运行一个实验；运行中 409）。
+ * config 为可选配置快照（#29 扩展点）；未提供时服务端使用默认快照。
+ */
+export function requestWorkbenchRun(documentId, page, config) {
+  return request('/api/workbench/runs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(config ? { documentId, page, config } : { documentId, page }),
+  });
+}
+
+/** 运行状态（轻量，不含结果块）。 */
+export const fetchWorkbenchRunStatus = (runId) => request(`/api/workbench/runs/${runId}`);
+
+/** 运行结果（仅成功后可得；归属提交时的页与配置）。 */
+export const fetchWorkbenchRunResult = (runId) => request(`/api/workbench/runs/${runId}/result`);

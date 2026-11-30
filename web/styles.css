@@ -730,3 +730,220 @@ dialog input {
 #bundle-conflict-summary { margin: 0 0 8px; }
 #bundle-dialog .dialog-actions { margin-top: 14px; }
 #bundle-dialog .hint { margin: 0 0 4px; }
+
+/* ---------------- Docling 解析实验台（Issue #30，独立于阅读器） ---------------- */
+
+.workbench-bar h1 { font-size: 16px; }
+
+#workbench-split {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+/* 与阅读器 #viewer 相同的滚动布局契约：起始侧始终可达，stage 不被拉伸。 */
+#wb-viewer {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  justify-content: flex-start;
+  align-items: flex-start;
+  padding: 20px;
+}
+
+#wb-page-stage {
+  position: relative;
+  flex: none;
+  margin: 0 auto;
+}
+
+#wb-pdf-canvas {
+  display: block;
+  background: #fff;
+  box-shadow: 0 2px 14px rgba(15, 20, 40, 0.18);
+}
+
+#wb-page-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* 带编号的 bbox 覆盖框：最终内容块与底层文字单元共用（层级切换时重建）。 */
+.wb-box {
+  position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.wb-box.hot {
+  background: rgba(67, 83, 255, 0.16);
+  border: 1px solid rgba(67, 83, 255, 0.8);
+  box-shadow: 0 0 0 1px rgba(67, 83, 255, 0.25);
+}
+
+.wb-box.active {
+  background: rgba(67, 83, 255, 0.22);
+  border: 2px solid var(--accent);
+}
+
+.wb-box-num {
+  position: absolute;
+  top: -11px;
+  left: -2px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* 右侧检查面板 */
+#wb-panel {
+  width: 400px;
+  flex: none;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  overflow: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wb-run-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+}
+
+.wb-run-head { display: flex; align-items: center; gap: 8px; }
+
+#wb-run-title { font-weight: 600; font-size: 13px; }
+
+.wb-run-badge {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  color: #fff;
+  background: var(--muted);
+}
+
+.wb-run-running { background: #b7791f; }
+.wb-run-succeeded { background: #2f855a; }
+.wb-run-failed { background: #c53030; }
+
+.wb-run-meta { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+.wb-run-error { margin: 8px 0 0; color: #c53030; font-size: 12px; overflow-wrap: anywhere; }
+
+.wb-notice { color: var(--muted); font-size: 13px; margin: 4px 0; }
+
+.wb-layer-toggle {
+  display: flex;
+  gap: 16px;
+  font-size: 13px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+/* 选中详情：完整文字 / 类型 / 编号 */
+#wb-detail {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--accent-weak);
+}
+
+.wb-detail-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.wb-detail-number { font-weight: 700; font-size: 13px; color: var(--accent); }
+.wb-detail-type {
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1px 8px;
+  background: var(--surface);
+}
+
+.wb-position-tag { font-size: 12px; color: var(--muted); }
+
+.wb-detail-text {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow: auto;
+}
+
+/* 检查项列表（最终内容块 / 底层文字单元） */
+.wb-items { display: flex; flex-direction: column; gap: 6px; }
+
+.wb-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  background: var(--surface);
+}
+
+.wb-item:hover { border-color: var(--accent); }
+.wb-item.active {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.wb-item-head { display: flex; align-items: center; gap: 6px; }
+
+.wb-item-num {
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.wb-item-type {
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 8px;
+  line-height: 16px;
+  background: var(--surface);
+}
+
+.wb-item-noposition {
+  font-size: 11px;
+  color: #b7791f;
+  border: 1px dashed #b7791f;
+  border-radius: 8px;
+  padding: 0 6px;
+  line-height: 16px;
+}
+
+.wb-item-text {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

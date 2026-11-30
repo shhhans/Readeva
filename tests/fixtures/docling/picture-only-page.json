@@ -1,0 +1,55 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.2.0",
+  "name": "readeva-fixture-picture-only-page",
+  "body": {
+    "self_ref": "#/body",
+    "children": [
+      {
+        "$ref": "#/pictures/0"
+      }
+    ],
+    "content_layer": "body",
+    "name": "_root_",
+    "label": "unspecified"
+  },
+  "groups": [],
+  "texts": [],
+  "pictures": [
+    {
+      "self_ref": "#/pictures/0",
+      "label": "picture",
+      "prov": [
+        {
+          "page_no": 1,
+          "bbox": {
+            "l": 56,
+            "t": 641.89,
+            "r": 276,
+            "b": 501.89,
+            "coord_origin": "BOTTOMLEFT"
+          }
+        }
+      ],
+      "image": {
+        "mimetype": "image/png",
+        "dpi": 144,
+        "size": {
+          "width": 8,
+          "height": 8
+        },
+        "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGNwDv6PFTEMLQkAYRFlQUWvBoMAAAAASUVORK5CYII="
+      }
+    }
+  ],
+  "tables": [],
+  "pages": {
+    "1": {
+      "page_no": 1,
+      "size": {
+        "width": 595.28,
+        "height": 841.89
+      }
+    }
+  }
+}
