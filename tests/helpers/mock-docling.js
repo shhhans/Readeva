@@ -1,6 +1,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 
 /**
  * 固定结果的 Docling 服务 mock：实现 docling-serve 兼容线协议
@@ -15,6 +16,44 @@ import fs from 'node:fs';
 function loadDocument(doc) {
   if (typeof doc === 'string') return JSON.parse(fs.readFileSync(doc, 'utf8'));
   return doc;
+}
+
+/**
+ * 从 multipart/form-data 请求体中提取全部文本字段与第一个文件部分。
+ * 文本字段（同名重复 → 数组）供实验台断言「实际生效参数确实传递给解析服务」。
+ */
+function extractMultipartFields(body, contentType) {
+  const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType ?? '');
+  if (!match) return {};
+  const boundary = Buffer.from(`--${match[1] ?? match[2]}`);
+  const fields = {};
+  let cursor = body.indexOf(boundary);
+  while (cursor >= 0) {
+    const lineEnd = body.indexOf('\r\n', cursor);
+    if (lineEnd < 0) break;
+    const headerEnd = body.indexOf('\r\n\r\n', lineEnd);
+    if (headerEnd < 0) break;
+    const headers = body.toString('utf8', cursor, headerEnd);
+    if (/filename="/i.test(headers)) {
+      // 文件部分由 extractMultipartFile 处理；这里只收集文本字段。
+      cursor = body.indexOf(boundary, headerEnd);
+      continue;
+    }
+    const nameMatch = /name="([^"]*)"/i.exec(headers);
+    const valueEnd = body.indexOf(boundary, headerEnd + 4);
+    if (!nameMatch || valueEnd < 0) break;
+    let value = body.toString('utf8', headerEnd + 4, valueEnd);
+    if (value.endsWith('\r\n')) value = value.slice(0, -2);
+    const name = nameMatch[1];
+    if (name in fields) {
+      if (Array.isArray(fields[name])) fields[name].push(value);
+      else fields[name] = [fields[name], value];
+    } else {
+      fields[name] = value;
+    }
+    cursor = valueEnd;
+  }
+  return fields;
 }
 
 /** 从 multipart/form-data 请求体中提取第一个文件部分。 */
@@ -49,6 +88,8 @@ export function startMockDocling({
   convertDelayMs = 0,
   /** 按页固定失败：{ [页码]: 失败原因 }；运行时可用 setFailPages 切换。 */
   failPages = {},
+  /** 配置目录（Issue #31）：固定 Docling 版本目录（/config-catalog 端点）。 */
+  catalogPath = 'tests/fixtures/docling/workbench-catalog.json',
 } = {}) {
   const requests = [];
   let resultCalls = 0;
@@ -72,14 +113,34 @@ export function startMockDocling({
     const body = Buffer.concat(chunks);
     const url = new URL(req.url, 'http://mock-docling');
 
+    if (req.method === 'GET' && url.pathname === '/health') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ ok: true, service: 'mock-docling', version: '2.153.0' }));
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/config-catalog') {
+      res.setHeader('content-type', 'application/json');
+      if (!catalogPath) {
+        // catalogPath=null 模拟旧版服务无目录端点（实验台降级路径）。
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: 'not found' }));
+        return;
+      }
+      res.end(fs.readFileSync(path.resolve(catalogPath), 'utf8'));
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/v1/convert/file/async') {
       const upload = extractMultipartFile(body, req.headers['content-type']);
+      const textFields = extractMultipartFields(body, req.headers['content-type']);
       const record = {
         kind: 'convert',
         filename: upload.filename,
         byteLength: upload.bytes.length,
         sha256: crypto.createHash('sha256').update(upload.bytes).digest('hex'),
         at: new Date().toISOString(),
+        fields: textFields,
       };
       requests.push(record);
 

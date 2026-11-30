@@ -33,6 +33,8 @@ import {
   WorkbenchRunManager,
   WorkbenchError,
 } from './workbench.js';
+import { WorkbenchSnapshotStore } from './workbench-snapshots.js';
+import { normalizeCatalog } from './workbench-catalog.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -165,8 +167,15 @@ const minimaxTranslator = new MiniMaxTranslator({
 // 未配置解析服务时上传/浏览可用，运行请求 503。
 const workbenchStore = new WorkbenchStore({ root: config.workbenchDir });
 const workbenchRuns = doclingAdapter
-  ? new WorkbenchRunManager({ store: workbenchStore, adapter: doclingAdapter })
+  ? new WorkbenchRunManager({
+      store: workbenchStore,
+      adapter: doclingAdapter,
+      // 配置目录（Issue #31）：按运行服务实际 Docling 版本校验/补齐实验配置。
+      catalogProvider: () => doclingAdapter.fetchConfigCatalog(),
+    })
   : null;
+// 实验快照存储（Issue #31）：手动保存才持久写入项目 tmp（不可变快照 + 当页副本）。
+const workbenchSnapshots = new WorkbenchSnapshotStore({ root: config.workbenchDir, store: workbenchStore });
 const app = express();
 app.disable('x-powered-by');
 
@@ -954,9 +963,10 @@ app.get('/api/workbench/documents/:id/file', (req, res) => {
   res.sendFile(doc.filePath);
 });
 
-// 运行实验：只解析提交时绑定的当页（页码/配置在创建时固定）；一次只运行一个
-// 实验（运行中 409，不做排队）；失败后可直接再次运行。
-app.post('/api/workbench/runs', (req, res, next) => {
+// 运行实验：只解析提交时绑定的当页（页码/生效配置在创建时固定）；一次只运行一个
+// 实验（运行中 409，不做排队）；失败后可直接再次运行。配置按运行服务目录
+// 校验（400 invalid-config 带逐条原因）并补齐默认值（Issue #31）。
+app.post('/api/workbench/runs', async (req, res, next) => {
   try {
     if (!workbenchRuns) {
       // 未配置解析服务：实验无法运行（上传与浏览不受影响）。
@@ -966,10 +976,11 @@ app.post('/api/workbench/runs', (req, res, next) => {
     if (!body.documentId || typeof body.documentId !== 'string') {
       return res.status(400).json({ error: 'documentId is required' });
     }
-    const record = workbenchRuns.createRun({
+    const record = await workbenchRuns.createRun({
       documentId: body.documentId,
       page: body.page,
-      // 配置快照扩展点（#29）：客户端可携带本次实验配置；未提供时使用默认快照。
+      // 配置快照扩展点（#29/#31）：客户端携带本次实验配置；服务端校验并补齐
+      // 默认值得到实际生效配置，运行期间编辑不影响本次运行。
       config: typeof body.config === 'object' && body.config !== null ? body.config : undefined,
     });
     res.status(202).json({
@@ -996,12 +1007,93 @@ app.get('/api/workbench/runs/:runId', (req, res, next) => {
   }
 });
 
-// 运行结果（仅成功后可得）：结果归属提交时的页（page）与配置快照（config），
+// 运行结果（仅成功后可得）：结果归属提交时的页（page）与实际生效配置（config），
 // 含最终内容块（blocks）与底层文字单元（textUnits，实际输出未提供时为空数组）。
 app.get('/api/workbench/runs/:runId/result', (req, res, next) => {
   try {
     if (!workbenchRuns) return res.status(404).json({ error: 'workbench run not found' });
     res.json(workbenchRuns.resultOf(req.params.runId));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 配置目录（Issue #31）：按运行服务实际 Docling 版本返回全部 PDF 管线配置
+// 字段（分组、默认值、可选模型/引擎分支）与依赖资源状态。服务不可达时
+// reachable:false（实验台展示明确提示；运行退回基线快照）。
+app.get('/api/workbench/config', async (req, res, next) => {
+  try {
+    if (!doclingAdapter) {
+      return res.json({ service: { configured: false, reachable: false }, catalog: null, resources: null });
+    }
+    const catalog = await doclingAdapter.fetchConfigCatalog().catch((err) => ({ ok: false, error: err?.message ?? String(err) }));
+    if (!catalog.ok) {
+      return res.json({ service: { configured: true, reachable: false, error: catalog.error }, catalog: null, resources: null });
+    }
+    const normalized = normalizeCatalog(catalog.payload);
+    if (!normalized) {
+      return res.json({ service: { configured: true, reachable: false, error: 'config catalog format invalid' }, catalog: null, resources: null });
+    }
+    res.json({
+      service: { configured: true, reachable: true, version: normalized.version },
+      catalog: { groups: normalized.groups, fields: normalized.fields },
+      resources: Array.isArray(catalog.payload.resources) ? catalog.payload.resources : [],
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 保存实验快照（Issue #31）：把一次成功运行持久写入项目 tmp（不可变快照 +
+// 当页单页 PDF 副本）。label 省略/空白时默认「页码与时间」；同一次运行重复
+// 保存幂等（reused:true）；运行未成功/未知 runId 404/409。
+app.post('/api/workbench/experiments', async (req, res, next) => {
+  try {
+    const body = req.body ?? {};
+    if (!body.runId || typeof body.runId !== 'string') {
+      return res.status(400).json({ error: 'runId is required' });
+    }
+    if (body.label !== undefined && (typeof body.label !== 'string' || body.label.length > 200)) {
+      return res.status(400).json({ error: 'label must be a string (max 200 chars)' });
+    }
+    const run = workbenchRuns?.runs.get(body.runId);
+    if (!run) return res.status(404).json({ error: 'workbench run not found' });
+    if (run.status !== 'succeeded') {
+      return res.status(409).json({ error: 'run has not succeeded yet', code: 'run-not-succeeded' });
+    }
+    const { experiment, reused } = await workbenchSnapshots.saveFromRun(run, { label: body.label });
+    res.status(reused ? 200 : 201).json({ experiment, reused });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 已保存实验列表（轻量：不含结果块；含生效配置，供参数差异比较）。重启后
+// 从磁盘恢复（快照持久化在 tmp/experiments/）。
+app.get('/api/workbench/experiments', async (req, res, next) => {
+  try {
+    res.json({ experiments: await workbenchSnapshots.list() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 已保存实验完整快照（含内容块与底层文字单元，供恢复 bbox 检查）。
+app.get('/api/workbench/experiments/:id', async (req, res, next) => {
+  try {
+    res.json({ experiment: await workbenchSnapshots.get(req.params.id) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 当页单页 PDF 副本字节流（恢复该实验原页展示的数据源；快照不可变 → 不可变缓存）。
+app.get('/api/workbench/experiments/:id/page-copy', async (req, res, next) => {
+  try {
+    const bytes = await workbenchSnapshots.readPageCopy(req.params.id);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.type('application/pdf');
+    res.send(bytes);
   } catch (err) {
     next(err);
   }
@@ -1022,11 +1114,12 @@ app.use('/api', (err, req, res, next) => {
     if (err.code) payload.code = err.code;
     return res.status(err.status ?? 400).json(payload);
   }
-  // 实验台错误（Issue #30）：携带状态码与可选 code/activeRunId（409 时供客户端提示）。
+  // 实验台错误（Issue #30/#31）：携带状态码与可选 code/activeRunId（409 时供客户端提示）。
   if (err instanceof WorkbenchError) {
     const payload = { error: err.message };
     if (err.code) payload.code = err.code;
     if (err.activeRunId) payload.runId = err.activeRunId;
+    if (err.details) payload.details = err.details;
     return res.status(err.status).json(payload);
   }
   // 文档不存在（含删除竞态中的 setProgress/删除标记先行后的写入拒绝）：404。

@@ -40,9 +40,21 @@
           <div class="wb-run-head">
             <span id="wb-run-badge" class="wb-run-badge" hidden></span>
             <span id="wb-run-title">尚未运行</span>
+            <span id="wb-unsaved-badge" class="wb-unsaved-badge" hidden>未保存</span>
           </div>
           <p id="wb-run-meta" class="wb-run-meta" hidden></p>
           <p id="wb-run-error" class="wb-run-error" hidden></p>
+          <details id="wb-effective" class="wb-effective" hidden>
+            <summary>生效参数（本次运行实际使用的完整配置）</summary>
+            <p id="wb-effective-summary" class="wb-effective-summary"></p>
+            <pre id="wb-effective-json" class="wb-effective-json"></pre>
+          </details>
+          <div id="wb-save-area" class="wb-save-area" hidden>
+            <input id="wb-save-label" type="text" placeholder="实验标签（默认：页码与时间）" aria-label="实验标签" />
+            <button id="wb-save" type="button" class="button primary wb-small-btn">保存实验</button>
+          </div>
+          <p id="wb-saved-note" class="wb-saved-note muted" hidden></p>
+          <button id="wb-back-to-doc" type="button" class="button wb-small-btn" hidden title="退出快照原页副本，返回当前实验文档">返回浏览原文档</button>
         </section>
         <p id="wb-service-hint" class="parse-hint" hidden>
           解析服务未配置：启动独立 Docling 服务并在服务端设置 READEVA_DOCLING_URL 后，
@@ -67,6 +79,14 @@
           </section>
           <div id="wb-items" class="wb-items"></div>
         </div>
+        <section id="wb-config-section" class="wb-section">
+          <h3 class="wb-section-title">解析配置</h3>
+          <p class="muted wb-config-hint">分组折叠展示全部 PDF 管线配置及可选模型/引擎分支；控件与 JSON 表达同一配置；运行固定提交时的实际生效配置，运行期间编辑只影响下一次运行。</p>
+          <div id="wb-config-mount"></div>
+        </section>
+        <section id="wb-experiments-section" class="wb-section">
+          <div id="wb-experiments-mount"></div>
+        </section>
       </aside>
     </div>
     <div id="wb-toast" role="status" hidden></div>

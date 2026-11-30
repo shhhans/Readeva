@@ -17,8 +17,9 @@ async function request(path, options = {}) {
   const response = await fetch(`${getServiceBase()}${path}`, options);
   if (!response.ok) {
     let detail = `${response.status}`;
+    let body = null;
     try {
-      const body = await response.json();
+      body = await response.json();
       if (body?.error) detail = body.error;
     } catch {
       /* 非 JSON 响应时使用状态码 */
@@ -26,6 +27,9 @@ async function request(path, options = {}) {
     const err = new Error(`请求失败（${detail}）`);
     // 保留状态码供调用方分支处理（如查词：404 未收录 / 503 词典未准备）。
     err.status = response.status;
+    // 结构化错误详情（如实验配置校验失败逐条原因）供调用方展示。
+    if (body?.details) err.details = body.details;
+    if (body?.code) err.code = body.code;
     throw err;
   }
   return response.json();
@@ -222,5 +226,34 @@ export function requestWorkbenchRun(documentId, page, config) {
 /** 运行状态（轻量，不含结果块）。 */
 export const fetchWorkbenchRunStatus = (runId) => request(`/api/workbench/runs/${runId}`);
 
-/** 运行结果（仅成功后可得；归属提交时的页与配置）。 */
+/** 运行结果（仅成功后可得；归属提交时的页与实际生效配置）。 */
 export const fetchWorkbenchRunResult = (runId) => request(`/api/workbench/runs/${runId}/result`);
+
+/**
+ * 配置目录（Issue #31）：按运行服务实际 Docling 版本返回全部 PDF 管线配置
+ * 字段（分组/默认值/可选模型与引擎分支）与依赖资源状态。
+ * 服务未配置/不可达时 { service:{configured|reachable:false}, catalog:null }。
+ */
+export const fetchWorkbenchConfig = () => request('/api/workbench/config');
+
+/**
+ * 保存实验快照（Issue #31）：把一次成功运行持久写入项目 tmp。label 省略时
+ * 服务端默认「页码与时间」；同一次运行重复保存幂等（reused:true）。
+ */
+export function saveWorkbenchExperiment(runId, label) {
+  return request('/api/workbench/experiments', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(label ? { runId, label } : { runId }),
+  });
+}
+
+/** 已保存实验列表（轻量：不含结果块；含生效配置供参数差异比较）。 */
+export const fetchWorkbenchExperiments = () => request('/api/workbench/experiments');
+
+/** 已保存实验完整快照（含内容块与底层文字单元）。 */
+export const fetchWorkbenchExperiment = (id) => request(`/api/workbench/experiments/${id}`);
+
+/** 当页单页 PDF 副本地址（恢复该实验原页展示的数据源）。 */
+export const workbenchExperimentPageCopyUrl = (id) =>
+  `${getServiceBase()}/api/workbench/experiments/${id}/page-copy`;

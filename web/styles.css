@@ -947,3 +947,226 @@ dialog input {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+/* ---------------- 实验台配置与快照（Issue #31） ---------------- */
+
+.wb-section { border-top: 1px solid var(--border); padding-top: 10px; }
+.wb-section-title { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+.wb-small-btn { font-size: 12px; padding: 3px 10px; }
+
+/* 运行卡扩展：未保存徽标 / 生效参数 / 保存区 */
+#wb-unsaved-badge {
+  flex: none;
+  font-size: 11px;
+  color: #b7791f;
+  border: 1px dashed #b7791f;
+  border-radius: 8px;
+  padding: 0 8px;
+  line-height: 18px;
+}
+
+.wb-effective { margin-top: 8px; font-size: 12px; }
+.wb-effective summary { cursor: pointer; color: var(--accent); }
+.wb-effective-summary { margin: 6px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.wb-effective-json {
+  margin: 6px 0 0;
+  padding: 8px;
+  background: #f6f7fa;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre;
+}
+
+.wb-save-area {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.wb-save-area input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.wb-saved-note { margin: 6px 0 0; font-size: 12px; }
+
+/* 配置面板：分组折叠 / 字段（默认值与当前值）/ JSON 编辑 / 依赖状态 */
+.wb-config-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.wb-config-version { font-size: 12px; }
+.wb-config-modified {
+  font-size: 11px;
+  color: #b7791f;
+  border: 1px dashed #b7791f;
+  border-radius: 8px;
+  padding: 0 8px;
+  line-height: 18px;
+}
+.wb-config-head .wb-small-btn { margin-left: auto; }
+
+.wb-config-group {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 6px;
+  background: var(--surface);
+}
+.wb-config-group > summary {
+  cursor: pointer;
+  padding: 7px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wb-group-count { font-weight: 400; font-size: 11px; }
+.wb-group-body { padding: 4px 10px 10px; display: flex; flex-direction: column; gap: 10px; }
+
+.wb-field { border-bottom: 1px dashed var(--border); padding-bottom: 8px; }
+.wb-field:last-child { border-bottom: none; padding-bottom: 0; }
+.wb-field-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wb-field-title { font-size: 12px; font-weight: 600; }
+.wb-field-modified {
+  font-size: 10px;
+  color: #fff;
+  background: #b7791f;
+  border-radius: 8px;
+  padding: 0 6px;
+  line-height: 15px;
+}
+.wb-field-default { font-size: 11px; margin-left: auto; }
+.wb-field-desc { margin: 4px 0 0; font-size: 11px; line-height: 1.5; }
+
+.wb-control { margin-top: 4px; }
+.wb-control select,
+.wb-control input[type="text"],
+.wb-control input[type="number"] {
+  max-width: 260px;
+  width: 100%;
+  font-size: 12px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+.wb-check { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.wb-check-inline { display: inline-flex; margin-right: 12px; }
+
+.wb-json { margin-top: 8px; }
+.wb-json summary { cursor: pointer; font-size: 13px; color: var(--accent); }
+#wb-config-json {
+  width: 100%;
+  margin-top: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  font-family: Consolas, monospace;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  background: #f6f7fa;
+  white-space: pre;
+}
+.wb-json-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.wb-json-hint { font-size: 11px; }
+.wb-json-error {
+  margin: 6px 0 0;
+  color: #c53030;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-resources { margin-top: 12px; }
+.wb-resources-hint { margin: 0 0 6px; font-size: 11px; }
+.wb-resource-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.wb-resource { font-size: 12px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wb-resource-label { overflow-wrap: anywhere; }
+.wb-resource-note { flex-basis: 100%; margin: 0 0 0 2px; font-size: 11px; }
+
+.wb-dep-badge {
+  flex: none;
+  font-size: 11px;
+  border-radius: 8px;
+  padding: 0 8px;
+  line-height: 18px;
+  color: #fff;
+}
+.wb-dep-badge.ok { background: #2f855a; }
+.wb-dep-badge.missing { background: #c53030; }
+.wb-field-deps { margin-top: 4px; font-size: 11px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wb-deps-label { flex: none; }
+
+/* 已保存实验列表 + 参数差异比较 */
+.wb-exp-hint { margin: 0 0 6px; font-size: 11px; }
+.wb-exp-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.wb-exp-item { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.wb-exp-item.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.wb-exp-open {
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 8px 10px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font: inherit;
+}
+.wb-exp-item.active .wb-exp-label { color: var(--accent); }
+.wb-exp-label { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.wb-exp-meta { font-size: 11px; }
+.wb-exp-empty { font-size: 12px; }
+
+.wb-compare { margin-top: 10px; }
+.wb-compare > summary { cursor: pointer; font-size: 13px; color: var(--accent); }
+.wb-compare-controls { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.wb-compare-controls select {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+.wb-compare-vs { font-size: 11px; color: var(--muted); }
+.wb-compare-correspondence {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.wb-compare-side {
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--surface);
+}
+.wb-compare-side p { margin: 0 0 2px; font-size: 11px; overflow-wrap: anywhere; }
+.wb-compare-side-label { font-weight: 600; font-size: 12px !important; }
+.wb-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+  font-size: 11px;
+}
+.wb-compare-table th,
+.wb-compare-table td {
+  border: 1px solid var(--border);
+  padding: 4px 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.wb-compare-table th { background: #f6f7fa; }
+.wb-compare-summary { margin: 6px 0 0; font-size: 11px; }

@@ -394,6 +394,27 @@ export class DoclingAdapter {
     const { blocks, textUnits, parseId } = normalizeDoclingDocument(jsonContent, { pageNo });
     return { blocks, textUnits, parseId, errors };
   }
+
+  /**
+   * 取回运行服务的配置目录（Issue #31 实验台）：字段全集、默认值、可选模型/引擎
+   * 分支与依赖资源状态来自**运行服务实际 Docling 版本**的运行时自省
+   * （docling 服务 GET /config-catalog 端点，见 docling_service/main.py）。
+   *
+   * 结果按实例缓存（服务运行期间版本不变）；force=true 强制重新取回。
+   * 服务不可达/未提供端点时返回 { ok: false, error }（实验台降级处理）。
+   */
+  async fetchConfigCatalog({ force = false } = {}) {
+    if (!force && this.configCatalog) return this.configCatalog;
+    let payload;
+    try {
+      payload = await this.requestJson(`${this.baseUrl}/config-catalog`, { method: 'GET' }, 'config catalog');
+    } catch (err) {
+      this.configCatalog = null;
+      return { ok: false, error: err.message };
+    }
+    this.configCatalog = { ok: true, payload };
+    return this.configCatalog;
+  }
 }
 
 /** 从整本 PDF 字节流中抽取单页（内容寻址副本在服务端本地读取，不依赖共享路径）。 */
