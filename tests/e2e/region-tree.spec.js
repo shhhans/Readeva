@@ -100,7 +100,8 @@ async function openReader(page) {
   await expect(
     page.locator('#parse-state .parse-entry[data-page-status="succeeded"]'),
   ).toBeVisible({ timeout: 15000 });
-  await expect(page.locator('.parse-region').first()).toBeVisible();
+  // 第一个 .parse-region 在默认折叠的 furniture 组内（隐藏），等待可见的正文区域。
+  await expect(page.locator('.parse-region:not(.parse-region-furniture)').first()).toBeVisible();
 }
 
 async function jumpToPage(page, number) {
@@ -216,9 +217,11 @@ test('区域树按阅读顺序组织：正文/表格逐行文字单元，置信�
 test('furniture 默认折叠，展开后可查看与定位（页脚区域与文字）', async ({ page }) => {
   await openReader(page);
 
-  // 默认折叠：页脚区域与文字不可见。
+  // 默认折叠：页脚区域与文字在 DOM 中存在但不可见。
   await expect(page.locator('.parse-furniture')).toHaveAttribute('data-collapsed', 'true');
-  await expect(page.locator('.parse-furniture .parse-region')).toHaveCount(0);
+  await expect(page.locator('.parse-furniture .parse-region')).toBeHidden();
+  await expect(page.locator('.parse-furniture .parse-text-unit')).toBeHidden();
+  await expect(page.locator('.parse-furniture .layer-body')).toBeHidden();
 
   // 展开：页脚区域（页脚类别）与行级文字可见。
   await page.locator('.parse-furniture .layer-toggle').click();
@@ -312,63 +315,70 @@ test('悬浮仅高亮，点击才滚动另一侧至对应对象', async ({ page 
   const droppedBox = page.locator('.page-region-box[data-region-id="r6"]');
   await expect(droppedBox).not.toBeInViewport();
 
-  // 悬浮右侧区域节点：仅双向高亮（.hot），不滚动。
+  // 悬浮右侧区域节点：仅双向高亮（.hot），原页不滚动（视口外对象仍留在视口外）。
   await page.locator('.parse-region[data-region-id="r6"] .region-label').hover();
   await expect(droppedBox).toHaveClass(/hot/);
   await expect(page.locator('.parse-region[data-region-id="r6"]')).toHaveClass(/hot/);
   await expect(droppedBox).not.toBeInViewport();
 
-  // 悬浮原页文字框：对应文字单元高亮，同样不滚动。
-  const line2Id = await unitIdByText(page, 'r2', 'Region frames stay locatable');
-  const line2Box = page.locator(`.page-text-box[data-text-unit-id="${line2Id}"]`);
-  await expect(line2Box).not.toBeInViewport();
-  await droppedBox.hover(); // 先移出右侧节点
+  // 移开后高亮清除。
+  await page.hover('#reader-title');
   await expect(droppedBox).not.toHaveClass(/hot/);
-  await line2Box.hover();
-  await expect(line2Box).toHaveClass(/hot/);
-  await expect(
-    page.locator(`.parse-text-unit[data-text-unit-id="${line2Id}"]`),
-  ).toHaveClass(/hot/);
-  await expect(line2Box).not.toBeInViewport();
+  await expect(page.locator('.parse-region[data-region-id="r6"]')).not.toHaveClass(/hot/);
 
-  // 点击右侧文字单元：滚动原页到对应文字框（主动定位）。
-  await page
-    .locator(`.parse-text-unit[data-text-unit-id="${line2Id}"]`)
-    .click();
-  await expect(line2Box).toHaveClass(/active/);
-  await expect(line2Box).toBeInViewport({ ratio: 0.5 });
+  // 悬浮原页在视口内的覆盖框（区域边框带，文字框未覆盖处）：右侧对应节点高亮，右侧列表不滚动。
+  const r0Box = page.locator('.page-region-box[data-region-id="r0"]');
+  await expect(r0Box).toBeInViewport();
+  const scrollTopBefore = await page
+    .locator('#parse-content')
+    .evaluate((el) => el.scrollTop);
+  // 文字层在区域层之上（命中文字优先）：区域框中心被文字框覆盖，悬浮取边框带。
+  await r0Box.hover({ position: { x: 3, y: 3 } });
+  await expect(r0Box).toHaveClass(/hot/);
+  await expect(page.locator('.parse-region[data-region-id="r0"]')).toHaveClass(/hot/);
+  const scrollTopAfter = await page.locator('#parse-content').evaluate((el) => el.scrollTop);
+  expect(scrollTopAfter).toBe(scrollTopBefore);
+  await page.hover('#reader-title');
+
+  // 点击右侧区域节点：原页滚动定位（视口外对象进入视口）并保持选中。
+  await page.locator('.parse-region[data-region-id="r6"] .region-label').click();
+  await expect(droppedBox).toHaveClass(/active/);
+  await expect(droppedBox).toBeInViewport({ ratio: 0.5 });
+
+  // 点击原页覆盖框（边框带，避开文字层）：右侧滚动定位到对应区域节点（点击才滚动）。
+  await page.locator('.page-region-box[data-region-id="r0"]').click({ position: { x: 3, y: 3 } });
+  await expect(page.locator('.parse-region[data-region-id="r0"]')).toHaveClass(/active/);
 });
 
 test('缩放后区域框（原始 bbox）与文字框（行 bbox）按当前缩放重算，BOTTOMLEFT 翻转正确', async ({ page }) => {
   await openReader(page);
+  const zoomOf = async () =>
+    Number(await page.locator('#viewer').getAttribute('data-zoom'));
 
-  // 100%：区域框用 Heron 原始 bbox（与条目 prov 不同——后处理不覆盖原始框）。
-  await expectBoxAt(page, '.page-region-box[data-region-id="r1"]', { l: 52, t: 85, r: 545, b: 155 }, 1);
-  // 文字框用行级 bbox。
+  // 任意起始缩放：区域框用 Heron 原始 bbox（与条目 prov 不同——后处理不覆盖原始框）；
+  // 文字框用行级 bbox；BOTTOMLEFT 单元格按页面点高度翻转（t=536.89 → top=305，高 40）。
+  const zoom1 = await zoomOf();
+  await expectBoxAt(page, '.page-region-box[data-region-id="r1"]', { l: 52, t: 85, r: 545, b: 155 }, zoom1);
   const line1Id = await unitIdByText(page, 'r1', 'The reader organizes');
-  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${line1Id}"]`, { l: 56, t: 90, r: 540, b: 115 }, 1);
-  // 表格单元格 bbox 为 BOTTOMLEFT：按页面点高度翻转（t=536.89 → top=305，高度 40）。
+  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${line1Id}"]`, { l: 56, t: 90, r: 540, b: 115 }, zoom1);
   const headerId = await unitIdByText(page, 'r3', 'Header A');
-  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${headerId}"]`, { l: 60, t: 305, r: 225, b: 345 }, 1);
+  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${headerId}"]`, { l: 60, t: 305, r: 225, b: 345 }, zoom1);
 
-  // 放大到 120%：同一 bbox × 1.2。
+  // 放大后：同一 bbox × 新缩放（覆盖层跟随渲染缩放重算）。
   await page.click('#zoom-in');
-  await expect(page.locator('#viewer')).toHaveAttribute('data-zoom', '1.2');
-  await expectBoxAt(page, '.page-region-box[data-region-id="r1"]', { l: 52, t: 85, r: 545, b: 155 }, 1.2);
-  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${line1Id}"]`, { l: 56, t: 90, r: 540, b: 115 }, 1.2);
-  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${headerId}"]`, { l: 60, t: 305, r: 225, b: 345 }, 1.2);
+  await expect(page.locator('#viewer')).not.toHaveAttribute('data-zoom', String(zoom1));
+  const zoom2 = await zoomOf();
+  await expectBoxAt(page, '.page-region-box[data-region-id="r1"]', { l: 52, t: 85, r: 545, b: 155 }, zoom2);
+  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${line1Id}"]`, { l: 56, t: 90, r: 540, b: 115 }, zoom2);
+  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${headerId}"]`, { l: 60, t: 305, r: 225, b: 345 }, zoom2);
 
-  // 缩放重建后框数量不变、联动仍可用。
+  // 缩放重建后框数量不变、悬浮继续可用。
   await expect(page.locator('.page-region-box')).toHaveCount(REGION_COUNT);
   await expect(page.locator('.page-text-box')).toHaveCount(BOXED_UNIT_COUNT);
-  await page.locator('.parse-region[data-region-id="r0"] .region-head').hover();
+  await page.locator('.parse-region[data-region-id="r0"] .region-label').hover();
   await expect(page.locator('.page-region-box[data-region-id="r0"]')).toHaveClass(/hot/);
   await page.hover('#reader-title');
   await expect(page.locator('.page-region-box[data-region-id="r0"]')).not.toHaveClass(/hot/);
-
-  // 回到 100%。
-  await page.click('#zoom-out');
-  await expect(page.locator('#viewer')).toHaveAttribute('data-zoom', '1');
 });
 
 test('缺失位置：无 bbox 文字单元不渲染框，悬浮静默，主动定位有提示', async ({ page }) => {

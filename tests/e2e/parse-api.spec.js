@@ -174,7 +174,7 @@ test('结果响应与落盘记录都不含解析服务地址（服务边界，�
   expect(JSON.stringify(await status.json())).not.toContain('serviceUrl');
 });
 
-test('解析结果已持久保存：重启服务后直接取回，不重新解析', async ({ request, browser }) => {
+test('解析结果已持久保存：重启服务后直接取回，不重新解析', async ({ request }) => {
   const before = await (
     await request.get(`${service.base}/api/documents/${docId}/pages/3/parse/result`)
   ).json();
@@ -197,7 +197,6 @@ test('解析结果已持久保存：重启服务后直接取回，不重新解�
   // 浏览器 API 视角：状态端点也直接返回成功。
   const status = await (await request.get(`${service.base}/api/documents/${docId}/pages/3/parse`)).json();
   expect(status.status).toBe('succeeded');
-  void browser;
 });
 
 test('已完成页重复请求解析 → 复用结果，不重新解析', async ({ request }) => {
