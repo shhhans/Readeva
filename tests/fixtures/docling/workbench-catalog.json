@@ -1,0 +1,117 @@
+{
+  "version": "2.153.0",
+  "fields": [
+    {
+      "key": "to_formats",
+      "type": "array",
+      "itemType": "string",
+      "choices": [
+        { "value": "md", "label": "md", "deps": [] },
+        { "value": "json", "label": "json", "deps": [] },
+        { "value": "html", "label": "html", "deps": [] },
+        { "value": "text", "label": "text", "deps": [] },
+        { "value": "doctags", "label": "doctags", "deps": [] }
+      ],
+      "default": ["md"],
+      "description": "转换输出格式（实验台始终返回 json_content 供内容块检查）。"
+    },
+    {
+      "key": "image_export_mode",
+      "type": "string",
+      "choices": [
+        { "value": "placeholder", "label": "placeholder（占位，不导出图片）", "deps": [] },
+        { "value": "embedded", "label": "embedded（内嵌 data URI）", "deps": [] },
+        { "value": "referenced", "label": "referenced（引用）", "deps": [] }
+      ],
+      "default": "placeholder",
+      "description": "图片导出方式；embedded 时图片以内嵌 data URI 随结果返回。"
+    },
+    {
+      "key": "ocr",
+      "type": "boolean",
+      "default": true,
+      "description": "是否启用 OCR 文字识别。"
+    },
+    {
+      "key": "force_ocr",
+      "type": "boolean",
+      "default": false,
+      "description": "强制整页 OCR（忽略内嵌文字层）。"
+    },
+    {
+      "key": "ocr_lang",
+      "type": "array",
+      "itemType": "string",
+      "default": [],
+      "description": "OCR 语言列表（如 en、ch_sim）；留空使用引擎默认。"
+    },
+    {
+      "key": "ocr_engine",
+      "type": "string",
+      "choices": [
+        { "value": "auto", "label": "自动（按可用引擎选择）", "deps": [] },
+        { "value": "easyocr", "label": "EasyOCR", "deps": ["pkg:easyocr"] },
+        { "value": "tesserocr", "label": "Tesseract（tesserocr）", "deps": ["pkg:pytesseract", "bin:tesseract"] },
+        { "value": "rapidocr", "label": "RapidOCR", "deps": ["pkg:rapidocr_onnxruntime"] }
+      ],
+      "default": "auto",
+      "description": "OCR 引擎分支；切换后请检查对应依赖的可用状态。"
+    },
+    {
+      "key": "table_mode",
+      "type": "string",
+      "choices": [
+        { "value": "fast", "label": "fast（快速模式）", "deps": [] },
+        { "value": "accurate", "label": "accurate（精确模式）", "deps": [] }
+      ],
+      "default": "fast",
+      "description": "表格识别模型模式（TableFormer fast/accurate）。"
+    },
+    {
+      "key": "pipeline",
+      "type": "string",
+      "choices": [
+        { "value": "standard", "label": "standard（标准管线）", "deps": [] },
+        { "value": "vlm", "label": "vlm（视觉语言模型管线）", "deps": ["pkg:transformers", "pkg:accelerate"] }
+      ],
+      "default": "standard",
+      "description": "解析管线分支；vlm 依赖与模型权重需自行准备。"
+    },
+    {
+      "key": "vlm_model",
+      "type": "string",
+      "choices": [
+        { "value": "granite-docling", "label": "Granite-Docling-258M（默认）", "deps": ["pkg:transformers", "models:hf:granite-docling"] },
+        { "value": "smoldocling", "label": "SmolDocling-256M-preview", "deps": ["pkg:transformers", "models:hf:smoldocling"] }
+      ],
+      "default": "granite-docling",
+      "requires": { "key": "pipeline", "values": ["vlm"] },
+      "description": "VLM 管线使用的视觉语言模型（切换解析管线到 vlm 后生效）。"
+    },
+    {
+      "key": "do_formula_enrichment",
+      "type": "boolean",
+      "default": false,
+      "deps": ["pkg:transformers", "models:docling-artifacts"],
+      "description": "公式增强模型：启用后需要对应增强模型与推理依赖。"
+    },
+    {
+      "key": "page_range",
+      "type": "array",
+      "itemType": "integer",
+      "default": [],
+      "description": "页码范围（实验按单页运行，通常留空）。"
+    }
+  ],
+  "resources": [
+    { "id": "pkg:docling", "label": "Docling 2.153.0", "kind": "package", "available": true, "note": null },
+    { "id": "pkg:pytesseract", "label": "Python 包 pytesseract（tesserocr 引擎依赖）", "kind": "package", "available": true, "note": null },
+    { "id": "bin:tesseract", "label": "Tesseract 可执行文件", "kind": "binary", "available": true, "note": null },
+    { "id": "pkg:easyocr", "label": "Python 包 easyocr（easyocr 引擎依赖）", "kind": "package", "available": false, "note": "easyocr OCR 引擎需要 easyocr；请自行安装后使用（实现不会自动安装）" },
+    { "id": "pkg:rapidocr_onnxruntime", "label": "Python 包 rapidocr_onnxruntime（rapidocr 引擎依赖）", "kind": "package", "available": false, "note": "rapidocr OCR 引擎需要 rapidocr_onnxruntime；请自行安装后使用（实现不会自动安装）" },
+    { "id": "pkg:transformers", "label": "Python 包 transformers（VLM/增强模型推理依赖）", "kind": "package", "available": true, "note": null },
+    { "id": "models:docling-artifacts", "label": "Docling 标准管线模型工件（layout/tableformer 等）", "kind": "models", "available": true, "path": "C:/models/docling", "note": null },
+    { "id": "models:hf:granite-docling", "label": "VLM 模型权重 ibm-granite/granite-docling-258M", "kind": "models", "available": false, "path": null, "note": "模型权重未就绪：请自行准备（实现不会下载）" },
+    { "id": "models:hf:smoldocling", "label": "VLM 模型权重 ds4sd/SmolDocling-256M-preview", "kind": "models", "available": false, "path": null, "note": "模型权重未就绪：请自行准备（实现不会下载）" }
+  ]
+}

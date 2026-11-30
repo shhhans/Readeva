@@ -131,8 +131,20 @@ test('运行绑定提交时的页面：单页字节流提交，结果与配置�
   expect(result.run.page).toBe(3);
   expect(result.run.documentId).toBe(wbDocId);
   expect(result.run.status).toBe('succeeded');
-  // 配置快照回显（#29：运行固定当次参数；默认快照与适配层 CONVERT_OPTIONS 同源）。
-  expect(result.run.config).toEqual({ to_formats: ['json'], image_export_mode: 'embedded' });
+  // 生效配置回显（#31）：补齐默认值后的完整配置（含实验台基线 to_formats=json）。
+  expect(result.run.config).toEqual({
+    to_formats: ['json'],
+    image_export_mode: 'embedded',
+    ocr: true,
+    force_ocr: false,
+    ocr_lang: [],
+    ocr_engine: 'auto',
+    table_mode: 'fast',
+    pipeline: 'standard',
+    vlm_model: 'granite-docling',
+    do_formula_enrichment: false,
+    page_range: [],
+  });
   expect(result.run.parseId).toMatch(/^[0-9a-f]{64}$/);
   expect(result.run.pageContentSha256).toMatch(/^[0-9a-f]{64}$/);
 

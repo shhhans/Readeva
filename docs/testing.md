@@ -4,7 +4,7 @@
 
 按父规格 Testing Decisions：**浏览器完整操作流程为主要测试边界**；日常自动化使用固定数据，不依赖外部服务；外部能力（Docling）通过固定结果和真实接入两层验证。
 
-端到端测试使用 Playwright（Chromium 无头模式，Windows 本机可运行），测试自行以**生产同一入口**（`server/index.js`，临时数据目录）启动独立服务进程，并在用例中真实重启服务。日常自动化的 Docling 依赖由 `tests/helpers/mock-docling.js` 提供：实现 docling-serve 兼容线协议（异步提交/状态轮询/结果获取）的 HTTP mock，返回固定 DoclingDocument JSON（`tests/fixtures/docling/`），验证对外行为及保存成果，不依赖真实外部服务。
+端到端测试使用 Playwright（Chromium 无头模式，Windows 本机可运行），测试自行以**生产同一入口**（`server/index.js`，临时数据目录）启动独立服务进程，并在用例中真实重启服务。日常自动化的 Docling 依赖由 `tests/helpers/mock-docling.js` 提供：实现 docling-serve 兼容线协议（异步提交/状态轮询/结果获取）+ 配置目录（`GET /config-catalog`，Issue #31，固定目录 `tests/fixtures/docling/workbench-catalog.json`，可传 `catalogPath:null` 模拟旧版服务）+ `/health` 的 HTTP mock，返回固定 DoclingDocument JSON（`tests/fixtures/docling/`），验证对外行为及保存成果，不依赖真实外部服务。
 
 ## 用例与验收标准映射
 
@@ -160,9 +160,29 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 7 | 沿用 Playwright 和模拟 Docling 的浏览器流程验证；公开接口仅补充结果归属等必要检查 | 上全部用例均为真实浏览器/HTTP 操作，无内部函数调用；服务级仅覆盖结果归属、配置回显、参数校验（未知文档 404 / 页码越界 400 / 未知运行 404）、未配置解析服务 503（上传浏览不受影响）、重启后实验会话结束（内存注册表）但书库与解析存储仍零实验残留 |
 | 8 | 使用已有真实 Docling 环境及实际 PDF 验证，记录范围；不自行安装依赖/创建环境/下载模型 | 真实验证记录见 PR 描述（conda 环境 readeva，docling 2.153.0；Hans 的 215 页问题 PDF：bbox 全部 BOTTOMLEFT 且在页面边界内、文字结果与内容对应、底层文字单元可用；截图留档） |
 
+### Docling 解析实验台：完整配置与实验快照管理（Issue #31）
+
+文件：`tests/e2e/workbench-config-api.spec.js`（服务级）+ `tests/e2e/workbench-snapshots-api.spec.js`（服务级）+ `tests/e2e/workbench-config-browser.spec.js`（浏览器级）+ `tests/e2e/workbench-snapshots-browser.spec.js`（浏览器级）。全部使用固定 mock Docling 结果与固定配置目录（`tests/fixtures/docling/workbench-catalog.json`：11 个字段/默认值/引擎分支/资源状态），不依赖真实外部服务；真实接入验证见下节。
+
+| # | 验收标准 | 用例与关键断言 |
+| --- | --- | --- |
+| 1 | 按运行服务实际 Docling 版本展示全部 PDF 管线配置及可选模型、引擎分支；分组折叠，显示默认值与当前值 | 服务级：`GET /api/workbench/config` 返回 `{service:{configured,reachable,version}}` + 目录字段全集（mock 目录逐字段出现，不隐藏）+ 分组视图（组覆盖全部字段、每组非空）+ 实验台基线覆盖（to_formats 默认并入 json、image_export_mode=embedded）+ 引擎分支 choices[].deps 与 vlm_model requires 显隐元数据 + 资源状态透传。浏览器：版本行「Docling 2.153.0（运行服务实际版本）」；分组折叠可展开/收起；每个字段带「默认: X」标签；引擎分支 select 含全部选项；vlm 模型字段随 pipeline=standard/vlm 显隐 |
+| 2 | 支持完整 JSON 编辑，控件与 JSON 表达同一配置；非法配置明确提示 | 浏览器：控件改动 → JSON 同步（table_mode/force_ocr）；JSON 应用 → 控件同步（ocr_engine）；重置默认；非法 JSON 语法提示「JSON 解析失败」且控件不变；非法配置（未知字段+非法枚举）逐条提示「未知配置字段」「不是有效选项」且控件不变；合法应用后错误清除。服务级兑底：400 `invalid-config` 带逐条 details（unknown-field/invalid-type/invalid-choice/null-value/not-object），失败零解析提交 |
+| 3 | 展示所选模型、引擎所需依赖及资源状态，缺少资源时提示需求（不自行安装/创建/下载） | 浏览器：资源总览列表（可用/缺少徽标；缺少项带「自行安装/自行准备」提示）；所选引擎分支依赖随选择刷新（auto 无依赖 → easyocr 缺少红徽标 → tesserocr 可用绿徽标）；布尔模型项启用后才展示字段级依赖。真实层：`docling_service/main.py` 资源探测只读（importlib.metadata/shutil/目录存在性），缺资源仅提示 |
+| 4 | 每次运行固定当次页面及校验、补齐默认值后的实际配置；运行期间允许编辑，编辑只影响下一次运行；结果明确展示生效参数 | 服务级：提交部分配置 → 生效配置 = 全部默认值 + 覆盖（to_formats 指定值并入 json），且 multipart 表单字段与生效配置一致（参数确实传递）；未提交配置 → 全默认；非法配置 400。浏览器：运行卡「生效参数」展开展示差异摘要（与默认值差异 N 项：key=value）+ 完整 JSON；运行中编辑+翻页 → 本次生效参数不变（运行中编辑未进入），下一次运行生效配置变为编辑后值（服务端收到 accurate） |
+| 5 | 运行完成先显示未保存结果，只有手动保存实验才持久写入项目 tmp | 浏览器：成功后「未保存」徽标 + 保存区（标签输入默认「第N页 HH:MM:SS」+ 保存按钮）可见；保存后徽标消失、快照入列表；服务级：内存 run 不落盘（#30 零写入断言延续），保存动作才写 `tmp/workbench/experiments/` |
+| 6 | 保存 PDF 内容身份、原页码、生效配置、结果、耗时及当页单页 PDF 副本；只保留当页副本 | 服务级：快照 JSON 含 document（id=sha256/name/pageCount）、page、config（生效配置）、result（blocks+textUnits+parseId）、durationMs、pageContentSha256；当页副本字节 = pdf-lib 确定性抽取的单页字节（sha256 一致）；目录下只有当页副本（不复制整本）；公开端点 page-copy 字节流一致；源副本被清理后保存 409 明确失败且零残留 |
+| 7 | 快照包含内容块和可用底层文字单元的数据 | 服务级：完整快照端点 blocks（4 块）+ textUnits（7 条）与运行结果一致；浏览器：打开实验后内容块与底层文字单元两层覆盖/检查列表均恢复 |
+| 8 | 实验标签默认名称为页码与时间，可自定义；切换标签恢复参数、结果和原页 | 服务级：省略/空白 label → 「第N页 HH:MM:SS」；自定义标签原样保存（超长 400）。浏览器：默认标签可直接保存；自定义「精确表格模式」；点击标签 → 跳回原页 + 结果覆盖框（4 块）与底层单元（6 框）恢复 + 配置控件/JSON 回到快照值 + 「已打开实验」状态卡；刷新/重启后标签列表保留、打开用当页副本恢复（`data-page=1` + 页码指示「原页 3」+ 文档头「快照原页副本」，导航禁用） |
+| 9 | 已保存快照固定，修改参数并运行产生新的未保存实验，保存时新增标签 | 服务级：字节级断言原快照 JSON 不变；新快照新 expId、配置为修改后值。浏览器：打开快照 → 改参运行 → 未保存徽标 → 保存新增标签；重新打开原快照参数回到固定值 |
+| 10 | 可比较已保存实验的参数差异，标签、页面和结果保持正确对应 | 浏览器：比较面板两侧选择已保存实验 → 差异表（表头为两侧标签；逐字段差异行）+ 对应信息卡（各自标签/页码/耗时/parseId）；相同配置 → 「无差异」；同实验比较 → 明确提示。服务级支撑：列表轻量载荷含生效配置（无结果块） |
+| 11 | 刷新及服务重启后能打开已保存实验；实验成果不进入正式阅读器 | 服务级：重启后列表/完整快照/当页副本逐字节一致；parses//library/ 零实验残留（延续 #30 断言）。浏览器：重启后从磁盘恢复列表并打开 |
+| 12 | 浏览器流程验证；公开接口补充配置传递及保存一致性 | 上全部用例均为真实浏览器/HTTP 操作；配置传递断言基于 mock 记录的真实 multipart 字段；保存一致性（幂等 reused:true、零重复文件、失败零残留）为服务级断言 |
+| 13 | 真实 Docling 接入验证参数实际生效与完整实验流程，记录结果 | `node scripts/verify-real-workbench.mjs`（真实 docling 2.153.0 + Hans 指定 PDF，结果记录见 PR 描述） |
+
 ## 真实 Docling 与 MiniMax 接入验证
 
-非自动化层，验收时以真实服务执行。**Docling**（脚本已入库：仓库根目录运行 `node scripts/verify-real-docling.mjs`，结果记录见 PR 描述）。**MiniMax（Issue #8）**：`node scripts/verify-real-minimax.mjs`（需环境变量 `MINIMAX_API_KEY`——中国站密钥；脚本以默认中国站地址 `https://api.minimax.cn/v1`、固定模型 MiniMax-M3.1-Flash 真实调用，导入指定 PDF 解析代表页，真实翻译块+选文、验证复用与重启恢复、浏览器真实链路截图留档 `.tmp/real-minimax-panel.png`；退出时 `taskkill /PID <pid> /T /F` 杀整棵进程树、探测 5001/8899 健康端口已不可达，无残留进程）。脚本不打印、不落盘密钥。结果记录见 PR 描述。脚本退出清理自证（Windows）：启动即以 `READEVA_VERIFY_PYTHON`（默认环境内 python.exe，绕过 conda 包装层）直连 docling，成功与异常退出路径均用 `taskkill /PID <pid> /T /F` 杀整棵进程树、等待子进程 exit（8s 超时）并探测 5001/8899 健康端口已不可达，防止 uvicorn 孙进程（~2GB）残留；端口仍可达时打警告（可能是外部遗留进程）：
+非自动化层，验收时以真实服务执行。**Docling**（阅读器路径脚本已入库：仓库根目录运行 `node scripts/verify-real-docling.mjs`，结果记录见 PR 描述）。**实验台路径（Issue #31）**：`node scripts/verify-real-workbench.mjs`——真实 docling 2.153.0 自省配置目录（字段/分组/资源探测）+ 默认与修改配置先后运行同一问题页（生效配置回显、耗时差异证明参数实际生效）+ 快照保存/当页副本校验/重启恢复，退出杀树并验证端口释放；结果记录见 PR 描述。**MiniMax（Issue #8）**：`node scripts/verify-real-minimax.mjs`（需环境变量 `MINIMAX_API_KEY`——中国站密钥；脚本以默认中国站地址 `https://api.minimax.cn/v1`、固定模型 MiniMax-M3.1-Flash 真实调用，导入指定 PDF 解析代表页，真实翻译块+选文、验证复用与重启恢复、浏览器真实链路截图留档 `.tmp/real-minimax-panel.png`；退出时 `taskkill /PID <pid> /T /F` 杀整棵进程树、探测 5001/8899 健康端口已不可达，无残留进程）。脚本不打印、不落盘密钥。结果记录见 PR 描述。脚本退出清理自证（Windows）：启动即以 `READEVA_VERIFY_PYTHON`（默认环境内 python.exe，绕过 conda 包装层）直连 docling，成功与异常退出路径均用 `taskkill /PID <pid> /T /F` 杀整棵进程树、等待子进程 exit（8s 超时）并探测 5001/8899 健康端口已不可达，防止 uvicorn 孙进程（~2GB）残留；端口仍可达时打警告（可能是外部遗留进程）：
 
 1. 启动解析服务：`conda run -n readeva python -m uvicorn docling_service.main:app --host 127.0.0.1 --port 5001`（conda 环境 `readeva`，docling 2.153.0）。
 2. 启动 Readeva 服务：`npm start -- --docling-url http://127.0.0.1:5001`。
@@ -189,4 +209,5 @@ npm test
 - `tests/fixtures/docling/default-page.json`、`tests/fixtures/docling/page-3.json` 为固定 Docling 结果（DoclingDocument JSON）：标题/小节、段落（含缺位置样例）、无序/有序列表、4×3 表格（列头+数据）、内嵌 PNG 图片资源、furniture 页眉页脚（应被跳过）。
 - `tests/fixtures/docling/linkage-page.json`（双向联动样例页：全部块带位置，含 `BOTTOMLEFT` 坐标系样例）、`tests/fixtures/docling/broken-positions-page.json`（零尺寸无效 bbox 与缺位置样例）供联动用例使用。
 - `tests/fixtures/docling/workbench-page.json`（实验台样例页：BOTTOMLEFT 坐标、3 个列表项合并为 1 块但底层逐条保留、1 个缺位置单元、1 个 furniture 页脚单元）、`tests/fixtures/docling/picture-only-page.json`（纯图片页：`texts` 为空 → 底层文字单元不可用）供实验台用例使用。
+- `tests/fixtures/docling/workbench-catalog.json`（Issue #31：固定配置目录——11 个字段含类型/默认值/引擎分支 choices[].deps/vlm requires 显隐 + 资源状态含可用与缺少样例）；`startMockDocling({ catalogPath: null })` 可模拟旧版服务无目录端点（实验台降级路径）。
 - `tests/fixtures/dict/ecdict-fixture.csv`（固定 ECDICT 样例 CSV，ECDICT 真实格式：13 列、引号包裹含逗号字段、字面 `\n` 分行、含空格/连字符/撇号/大写词条与重复行）由 `scripts/build-dictionary.mjs` 在词典用例中构建为临时词典目录，**不依赖真实数据文件**；真实数据准备见 README「词典数据准备」。

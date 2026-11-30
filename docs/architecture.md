@@ -77,9 +77,14 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 | POST | `/api/workbench/documents` | **实验台上传本地 PDF**（Issue #30）：原始字节流上传（`x-filename` 头），校验为可解析 PDF 后保存为**实验 tmp 副本**（`READEVA_WORKBENCH_DIR/uploads/<sha256>.pdf`，内容寻址、同内容幂等）；**不入书库**（不写 documents.json/library/）。201 新建 / 200 已存在；返回 `{ document: { id, name, pageCount, sizeBytes, sha256 }, created }` |
 | GET | `/api/workbench/documents/:id` | 实验文档元数据 `{ document }`；404 未知/重启后（注册表在内存，实验会话随服务重启结束） |
 | GET | `/api/workbench/documents/:id/file` | 实验 PDF 副本字节流（内容寻址不可变缓存头），PDF.js 渲染原页数据源 |
-| POST | `/api/workbench/runs` | **运行实验**（Issue #30）：`{ documentId, page, config? }` → 202 `{ run: { runId, page, status: 'running' } }`；**页码/配置在创建时固定**（运行绑定提交时的页面）；`config` 为可选配置快照扩展点（#29），未提供时用默认快照（与适配层 CONVERT_OPTIONS 同源）并回显；**一次只运行一个实验**：运行中 409 `{ error, runId }`（不做排队）；503 未配置解析服务；400/404 非法参数/未知文档 |
+| POST | `/api/workbench/runs` | **运行实验**（Issue #30/#31）：`{ documentId, page, config? }` → 202 `{ run: { runId, page, status: 'running' } }`；**页码/实际生效配置在创建时固定**（运行绑定提交时的页面）；`config` 按运行服务配置目录校验（未知字段/类型/枚举选项 400 `invalid-config` 带逐条原因）并补齐全部默认值（to_formats 始终并入 json）；目录不可用时退回基线快照；**一次只运行一个实验**：运行中 409 `{ error, runId }`（不做排队）；503 未配置解析服务；400/404 非法参数/未知文档 |
 | GET | `/api/workbench/runs/:runId` | 运行状态（轻量，不含结果块）：`{ run: { runId, documentId, page, status, submittedAt, finishedAt, durationMs, error? } }`；`running → succeeded \| failed`，失败含原因；404 未知运行 |
-| GET | `/api/workbench/runs/:runId/result` | 运行结果（仅成功后可得，404 未就绪）：`{ run: { page, durationMs, config, parseId, pageContentSha256, blocks, textUnits, errors } }`；`page` = 归属页（提交时绑定，翻页不串页）；`textUnits` = 底层文字单元（DoclingDocument `texts[]` 逐条，实际输出未提供时为空数组）；**结果保存在内存 run 记录，不写 parses/** |
+| GET | `/api/workbench/runs/:runId/result` | 运行结果（仅成功后可得，404 未就绪）：`{ run: { page, durationMs, config, parseId, pageContentSha256, blocks, textUnits, errors } }`；`page` = 归属页（提交时绑定，翻页不串页）；`config` = **实际生效配置**（Issue #31：创建运行时按运行服务目录校验并补齐全部默认值后的完整快照）；`textUnits` = 底层文字单元（DoclingDocument `texts[]` 逐条，实际输出未提供时为空数组）；**结果保存在内存 run 记录，不写 parses/** |
+| GET | `/api/workbench/config` | 配置目录（Issue #31）：按**运行服务实际 Docling 版本**返回全部 PDF 管线配置字段（分组/默认值/可选模型与引擎分支/依赖引用）与资源状态（可用/缺少 + 准备提示）；服务未配置 `{configured:false}`、不可达 `{reachable:false, error}`（运行退回基线快照） |
+| POST | `/api/workbench/experiments` | 保存实验快照（Issue #31）：`{ runId, label? }` 把一次**成功**运行持久写入项目 tmp——不可变快照（PDF 内容身份/原页码/生效配置/结果/耗时）+ 当页单页 PDF 副本（只保留当页）；`label` 省略/空白时默认「页码与时间」，超长 400；同一次运行重复保存幂等 `200 {reused:true}`；运行未成功/未知 runId 409/404；源副本缺失 409（当页副本是恢复原页的必要条件，零残留） |
+| GET | `/api/workbench/experiments` | 已保存实验列表（轻量，不含结果块；含生效配置供参数差异比较）；重启后从磁盘恢复 |
+| GET | `/api/workbench/experiments/:id` | 完整快照（含内容块与底层文字单元，供恢复 bbox 检查）；404 未知/损坏 |
+| GET | `/api/workbench/experiments/:id/page-copy` | 当页单页 PDF 副本字节流（不可变缓存头）；恢复该实验原页展示的数据源；副本缺失 410 |
 
 错误返回 `{ error }`；非 PDF 导入返回 400；未知文档返回 404；非法页码返回 400。
 
@@ -180,15 +185,16 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 - **运行中任务不重建被删除成果（验收 3）**：文档删除的标记步骤与运行中任务的成果写入共用**按文档串行锁**（`library.withDocLock`）——解析结果/失败记录、译文保存、阅读位置写入、成果包导入逐页写入均在临界区内先检查文档存在性再落盘：标记落盘前在途写入先完成（随后随目录移除清掉），标记落盘后的写入被丢弃（不落盘、不建目录）。调度内存态在删除请求的第一个 await 前同步清理（队列/置顶/重解析标记/会话/pacing 状态，并释放整本 PDF 抽取缓存）——未开始任务不再派发，消除与 #6 到期处置同型的「运行中页完成 → pump 派发下一页」竞态窗口。
 - **联动语义**：删除后的任务结果不得重新创建已删除文档成果（运行中解析/翻译返回即丢弃）；成果包导出/校验/导入对已删除文档 404；同内容 PDF 重新导入为全新空文档（无残留成果）；词典数据（`data/dict/`）与其他文档目录不受影响。
 
-## Docling 解析实验台（Issue #30）
+## Docling 解析实验台（Issue #30/#31）
 
-独立实验台（`/workbench.html`，入口链接在书库页右上角；父规格 #29，配置编辑与快照保存属后续 Issue），交付「选择本地 PDF → 翻阅 → 手动单页解析 → bbox 检查」的最小完整闭环，**与阅读器结构性隔离**：
+独立实验台（`/workbench.html`，入口链接在书库页右上角；父规格 #29），交付「选择本地 PDF → 翻阅 → 手动单页解析（可调参）→ bbox 检查 → 快照保存/恢复/比较」的完整闭环，**与阅读器结构性隔离**：
 
-- **数据隔离**：实验文件保存在独立 tmp 目录（`READEVA_WORKBENCH_DIR`，默认 `<项目>/tmp/workbench`）的 `uploads/<sha256>.pdf`（内容寻址，同内容幂等）；实验结果保存在**内存 run 记录**（`server/workbench.js` 的 `WorkbenchRunManager`）。不写 documents.json / library/ / parses/——书库与页解析存储是正式阅读器成果，实验不触碰（测试有零写入断言）。
-- **运行模型**：`POST /api/workbench/runs` 创建 run 即固定 `{ 文档, 页码, 配置快照 }` 身份并立即执行（**一次只运行一个实验**，运行中 409 拒绝、不做排队；失败不占资源、可再次运行）；执行链路复用既有解析能力——`extractPage` 抽取单页字节流 → `DoclingAdapter.parsePage`（docling-serve 兼容线协议）→ 规范化。状态机 `running → succeeded | failed`，服务端计时 `durationMs`。
+- **数据隔离**：实验文件保存在独立 tmp 目录（`READEVA_WORKBENCH_DIR`，默认 `<项目>/tmp/workbench`）：`uploads/<sha256>.pdf`（内容寻址，同内容幂等）、`experiments/<expId>.json`（不可变快照）、`experiments/pages/<expId>.pdf`（当页单页副本，只保留当页）。运行结果先保存在**内存 run 记录**（`server/workbench.js` 的 `WorkbenchRunManager`），只有手动保存才经 `WorkbenchSnapshotStore`（`server/workbench-snapshots.js`）持久写入。不写 documents.json / library/ / parses/——书库与页解析存储是正式阅读器成果，实验不触碰（测试有零写入断言）。
+- **运行模型**：`POST /api/workbench/runs` 创建 run 即固定 `{ 文档, 页码, 实际生效配置 }` 身份并立即执行（**一次只运行一个实验**，运行中 409 拒绝、不做排队；失败不占资源、可再次运行）；执行链路复用既有解析能力——`extractPage` 抽取单页字节流 → `DoclingAdapter.parsePage`（docling-serve 兼容线协议，携带生效配置快照）→ 规范化。状态机 `running → succeeded | failed`，服务端计时 `durationMs`。运行期间编辑/翻页不影响已开始的运行，只影响下一次。
+- **配置目录（Issue #31）**：`DoclingAdapter.fetchConfigCatalog` 调用 docling 服务 `GET /config-catalog`（`docling_service/main.py` 运行时自省 PdfPipelineOptions 默认值/docling 枚举 + 依赖探测，**不安装不下载**）；`server/workbench-catalog.js` 归一化：实验台基线（to_formats 并入 json、image_export_mode=embedded，供内容块展示）覆盖 exposed default、按 key 模式归组、校验（未知字段/类型/枚举）、`buildEffectiveConfig` 补齐默认值。目录不可用时运行退回基线浅合并（不低于 #30 能力）。
 - **适配层扩展（向后兼容）**：`DoclingAdapter.submitPage/parsePage` 接受可选 `options`（每次实验的配置快照，与默认 `CONVERT_OPTIONS` 浅合并后逐字段进入 multipart，数组展开为重复字段）；`parsePage` 额外返回 `textUnits`（底层文字单元）——阅读器路径不传 options、不消费 textUnits，行为不变。`textUnits` 取自 DoclingDocument `texts[]` 逐条（列表项未合并、页眉页脚保留并标 `layer: 'furniture'`），每条 `{ id, order, kind: 'text-unit', text, label, layer, bbox }`，缺位置 `bbox: null`；实际输出未提供（如纯图片页）时为空数组，由界面明确提示。
-- **结果归属**：结果负载携带 `page`（归属页）与 `config`（生效配置快照）；客户端按归属页键存渲染——**运行中翻页不会把返回结果覆盖到其他页**，翻回后仍可见；重跑同页替换该页的展示结果。
-- **前端（`web/workbench.js` + `web/workbench-overlay.js`）**：独立组件不复用阅读器面板代码；覆盖层换算与阅读器双向联动（Issue #4）同一口径（canvas CSS 尺寸 ÷ 页面点尺寸，`BOTTOMLEFT` 按页面点高度翻转），bbox 框带编号徽标，点击选中与右侧详情（完整文字/类型/编号/位置标记）双向联动；层级切换（最终内容块 ↔ 底层文字单元）重建覆盖与列表，两套独立编号。
+- **结果归属**：结果负载携带 `page`（归属页）与 `config`（实际生效配置快照）；客户端按归属页键存渲染——**运行中翻页不会把返回结果覆盖到其他页**，翻回后仍可见；重跑同页替换该页的展示结果。
+- **前端（`web/workbench.js` + `web/workbench-overlay.js` + `web/workbench-config.js` + `web/workbench-experiments.js`）**：独立组件不复用阅读器面板代码；覆盖层换算与阅读器双向联动（Issue #4）同一口径（canvas CSS 尺寸 ÷ 页面点尺寸，`BOTTOMLEFT` 按页面点高度翻转），bbox 框带编号徽标，点击选中与右侧详情（完整文字/类型/编号/位置标记）双向联动；层级切换（最终内容块 ↔ 底层文字单元）重建覆盖与列表，两套独立编号。配置面板（`workbench-config.js`）维护控件与 JSON 的**同一份配置状态**双向同步，非法配置明确提示且不改动控件；实验面板（`workbench-experiments.js`）渲染已保存实验标签列表与参数差异比较（客户端从列表载荷逐字段 diff，两侧标签/页码/结果对应展示）。
 
 ## 后续扩展边界（本任务不实现）
 
