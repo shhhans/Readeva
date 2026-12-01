@@ -346,7 +346,12 @@ test('原页双层框：命中文字优先，区域边框仍可定位区域整�
   await expect(regionBox).toHaveClass(/hot/);
   await expect(page.locator('.page-text-box.hot')).toHaveCount(0);
   await expect(page.locator('.parse-text-unit.hot')).toHaveCount(0);
-  expect(await regionBox.evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe('dashed');
+  const hotRegion = await regionBox.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { borderStyle: cs.borderTopStyle, borderColor: cs.borderTopColor };
+  });
+  expect(hotRegion.borderStyle).toBe('dashed');
+  expect(hotRegion.borderColor).toContain('37, 99, 235'); // 区域框蓝（悬浮显现）
   await page.hover('#reader-title');
   await expect(regionBox).not.toHaveClass(/hot/);
 
@@ -364,6 +369,13 @@ test('原页双层框：命中文字优先，区域边框仍可定位区域整�
   }));
   await regionBox.click({ position: { x: Math.round(size.width / 2), y: 3 } });
   await expect(regionBox).toHaveClass(/active/);
+  const activeRegion = await regionBox.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { background: cs.backgroundColor, borderStyle: cs.borderTopStyle, borderWidth: cs.borderTopWidth };
+  });
+  expect(activeRegion.background).not.toBe('rgba(0, 0, 0, 0)');
+  expect(activeRegion.borderStyle).toBe('solid');
+  expect(activeRegion.borderWidth).toBe('2px');
   await expect(page.locator('.parse-region[data-region-id="r2"]')).toHaveClass(/active/);
   // 选中态独占：上一个选中的文字单元被清除。
   await expect(page.locator(`.parse-text-unit[data-text-unit-id="${line1Id}"]`)).not.toHaveClass(/active/);
@@ -508,6 +520,13 @@ test('选中态持久保留：鼠标移开不消失；点击原页空白或 Esca
   const regionBox = page.locator('.page-region-box[data-region-id="r1"]');
   await regionBox.click({ position: { x: 3, y: 3 } });
   await expect(regionBox).toHaveClass(/active/);
+  const activeRegion = await regionBox.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { background: cs.backgroundColor, borderStyle: cs.borderTopStyle, borderWidth: cs.borderTopWidth };
+  });
+  expect(activeRegion.background).not.toBe('rgba(0, 0, 0, 0)');
+  expect(activeRegion.borderStyle).toBe('solid');
+  expect(activeRegion.borderWidth).toBe('2px');
   await page.keyboard.press('Escape');
   await expect(regionBox).not.toHaveClass(/active/);
   await expect(page.locator('.page-region-box.active, .page-text-box.active')).toHaveCount(0);
