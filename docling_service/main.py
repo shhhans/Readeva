@@ -172,6 +172,7 @@ _EXECUTOR = ThreadPoolExecutor(
 # Issue #35：解析结果布局扩展（readeva_layout）。
 # ---------------------------------------------------------------------------
 
+
 def _page_heights(result) -> dict[int, float]:
     heights: dict[int, float] = {}
     for page in result.pages:
@@ -185,7 +186,7 @@ def _final_clusters(result) -> dict[tuple[int, int], object]:
     final: dict[tuple[int, int], object] = {}
     for page in result.pages:
         prediction = page.predictions.layout
-        for cluster in (prediction.clusters if prediction is not None else []):
+        for cluster in prediction.clusters if prediction is not None else []:
             final[(page.page_no, int(cluster.id))] = cluster
     return final
 
@@ -202,9 +203,7 @@ def _cells_json(final, page_heights) -> list[dict]:
         bbox = cluster.bbox
         area = float(bbox.area()) if bbox is not None else 0.0
         for cell in cluster.cells:
-            claims.setdefault((page_no, int(cell.index)), []).append(
-                (area, cluster_id, cell)
-            )
+            claims.setdefault((page_no, int(cell.index)), []).append((area, cluster_id, cell))
     cells: list[dict] = []
     for (page_no, index), cell_claims in claims.items():
         cell_claims.sort(key=lambda item: (item[0], item[1]))
@@ -268,9 +267,7 @@ def _item_cluster_mapping(json_doc: dict, final, page_heights) -> list[dict]:
         )
         label = cluster.label.value
         area = float(bbox.area())
-        index_by_page.setdefault(page_no, {}).setdefault(key, []).append(
-            (label, area, cluster_id)
-        )
+        index_by_page.setdefault(page_no, {}).setdefault(key, []).append((label, area, cluster_id))
     for page_index in index_by_page.values():
         for candidates in page_index.values():
             candidates.sort(key=lambda item: (item[2],))  # id 稳定序兜底
