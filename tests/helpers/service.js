@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { killProcessTree } from '../../scripts/lib/proc.mjs';
 
 const SERVER_ENTRY = path.resolve('server/index.js');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -76,22 +77,14 @@ export async function startService({ dataDir, port = 0, host = '127.0.0.1', env 
   }
 }
 
-function killTreeWin32(pid) {
-  return new Promise((resolve) => {
-    const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
-    killer.once('error', () => resolve());
-    killer.once('exit', () => resolve());
-  });
-}
-
 export async function stopService(service) {
   const proc = service?.proc;
   if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
     return;
   }
   const exited = new Promise((resolve) => proc.once('exit', () => resolve(true)));
-  if (process.platform === 'win32' && proc.pid) {
-    await killTreeWin32(proc.pid);
+  if (proc.pid) {
+    await killProcessTree(proc.pid);
   } else {
     try {
       proc.kill();

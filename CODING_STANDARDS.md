@@ -13,7 +13,7 @@
   - 仅在参数未提供时回退默认值；
   - 显式传入非数字、越界值、负数（不允许时）或未知枚举时，启动阶段立即打印明确错误并 `process.exit(1)`；
   - 禁止用 `Number(x) || default` 或静默把 `NaN` 降级为默认值掩盖配置错误。
-- 说明：`server/page-tasks.js` 中 `concurrency` 对既有非法值的下限钳制属于既有测试锁定的存量兼容行为，**所有新增配置与后续配置重构均须严格遵守本条 fail-fast 规则**。
+- **存量兼容说明**：既有 `server/page-tasks.js` 中的 `concurrency` 下限钳制与 `clientGraceMs` 非法值回退属于**已知偏差（待专门 Issue 收口）**，当前由既有测试锁定不做破坏性变更；**所有新增配置项与后续配置重构均须严格遵守本条 fail-fast 规则，禁止 `NaN` 静默降级**。
 
 ## 3. 输入校验先于落盘
 
@@ -38,18 +38,21 @@
 
 ## 7. REST 兼容约定
 
-- `DELETE` 接口须同时支持 query 参数兜底（当请求未携带 body 时从 `req.query` 读取关键参数），不得强依赖 `DELETE` 请求体（部分 HTTP 客户端与代理会丢弃或拒绝 `DELETE` body）。
+- 所有**新增与后续重构**的 `DELETE` 接口须同时支持 query 参数兜底（当请求未携带 body 时从 `req.query` 读取关键参数），不得强依赖 `DELETE` 请求体（部分 HTTP 客户端与代理会丢弃或拒绝 `DELETE` body）。
+- **存量例外**：既有 `DELETE /api/documents/:id/pages/:page/translations`（`server/index.js:827`）当前仅从 `req.body` 读取参数，属存量例外、待后续专门 Issue 收口。
 
 ## 提交前本地自检
+
+本仓库统一使用 **LF** 行尾（由 `.gitattributes` 与 Biome `formatter.lineEnding: "lf"` 共同约束，确保 Windows 与 Linux CI 一致通过）。
 
 ```powershell
 # JS/Node lint + format 检查
 npm run check
 
-# Python 静态检查 + 单元测试（需本机安装 ruff / python；CI 自动执行）
-uvx ruff check docling_service tests/python
-uvx ruff format --check docling_service tests/python
-python -m py_compile docling_service/__init__.py docling_service/main.py
+# Python 静态检查 + 单元测试（与 CI 锁定相同 ruff 版本与 Python 3.10 基线）
+uvx ruff==0.17.6 check docling_service tests/python
+uvx ruff==0.17.6 format --check docling_service tests/python
+python -m py_compile docling_service/__init__.py docling_service/runtime.py docling_service/main.py
 python -m unittest discover -s tests/python -p "test_*.py" -v
 
 # 端到端测试（单次串行执行，避免与重进程并发触发低 pagefile OOM）

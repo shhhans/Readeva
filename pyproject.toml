@@ -2,7 +2,7 @@
 name = "readeva-docling-service"
 version = "0.1.0"
 description = "Readeva local Docling PDF parsing service (docling-serve compatible wire protocol)"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = [
   "docling",
   "docling-core",
@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py310"
 line-length = 100
 
 [tool.ruff.lint]
