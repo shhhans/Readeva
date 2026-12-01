@@ -54,14 +54,11 @@ async function postInspect(target, bundle) {
 }
 
 async function postImport(target, bundle, mode) {
-  return j(
-    `${service.base}/api/documents/${target}/bundle/import?mode=${encodeURIComponent(mode)}`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(bundle),
-    },
-  );
+  return j(`${service.base}/api/documents/${target}/bundle/import?mode=${encodeURIComponent(mode)}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(bundle),
+  });
 }
 
 async function exportBundle(target = docId) {
@@ -267,8 +264,9 @@ test('导出快照一致性：解析替换与慢翻译并发写入期间，包�
       return (await res.json()).status;
     })
     .toBe('succeeded');
-  const parseId2b = (await (await fetch(`${service.base}/api/documents/${docId}/pages/2/parse/result`)).json())
-    .parse.parseId;
+  const parseId2b = (
+    await (await fetch(`${service.base}/api/documents/${docId}/pages/2/parse/result`)).json()
+  ).parse.parseId;
   expect(parseId2b).not.toBe(parseId2a);
 
   // 替换完成后、慢翻译仍在途：导出快照必须关联一致（页记录 parseId 与其绑定译文同源）。
@@ -313,27 +311,39 @@ test('导入校验：结构无效 400（版本/身份/页记录/译文/重复页
     ['kind 不符', { ...bundleA, kind: 'other.bundle' }],
     ['身份字段非法', { ...bundleA, document: { ...bundleA.document, sha256: 'nothex' } }],
     ['pages 非数组', { ...bundleA, pages: 'nope' }],
-    ['页 parseId 与记录不一致', (() => {
-      const copy = structuredClone(bundleA);
-      copy.pages[0].parse.parseId = 'f'.repeat(64);
-      return copy;
-    })()],
-    ['译文 id 与来源/语言不一致', (() => {
-      const copy = structuredClone(bundleA);
-      copy.pages[0].translations[0].id = 'broken|id';
-      return copy;
-    })()],
-    ['译文 parseId 与页身份不一致', (() => {
-      const copy = structuredClone(bundleA);
-      copy.pages[0].translations[0].parseId = 'e'.repeat(64);
-      return copy;
-    })()],
+    [
+      '页 parseId 与记录不一致',
+      (() => {
+        const copy = structuredClone(bundleA);
+        copy.pages[0].parse.parseId = 'f'.repeat(64);
+        return copy;
+      })(),
+    ],
+    [
+      '译文 id 与来源/语言不一致',
+      (() => {
+        const copy = structuredClone(bundleA);
+        copy.pages[0].translations[0].id = 'broken|id';
+        return copy;
+      })(),
+    ],
+    [
+      '译文 parseId 与页身份不一致',
+      (() => {
+        const copy = structuredClone(bundleA);
+        copy.pages[0].translations[0].parseId = 'e'.repeat(64);
+        return copy;
+      })(),
+    ],
     ['重复页', { ...bundleA, pages: [bundleA.pages[0], bundleA.pages[0]] }],
-    ['页码超出文档页数', (() => {
-      const copy = structuredClone(bundleA);
-      copy.pages[0].page = 999;
-      return copy;
-    })()],
+    [
+      '页码超出文档页数',
+      (() => {
+        const copy = structuredClone(bundleA);
+        copy.pages[0].page = 999;
+        return copy;
+      })(),
+    ],
   ];
   for (const [name, bad] of cases) {
     const inspect = await postInspect(docId, bad);
@@ -361,7 +371,9 @@ test('导入校验：结构无效 400（版本/身份/页记录/译文/重复页
 
 test('导入校验：PDF 内容身份不符 409，零写入（错误 PDF 拒绝）', async () => {
   const bBefore = {
-    result: JSON.stringify(await (await fetch(`${service.base}/api/documents/${docBId}/pages/1/parse/result`)).json()),
+    result: JSON.stringify(
+      await (await fetch(`${service.base}/api/documents/${docBId}/pages/1/parse/result`)).json(),
+    ),
     translations: JSON.stringify(await getTranslations(docBId, 1)),
     progress: JSON.stringify(await getProgress(docBId)),
   };
@@ -378,7 +390,9 @@ test('导入校验：PDF 内容身份不符 409，零写入（错误 PDF 拒绝�
   }
 
   const bAfter = {
-    result: JSON.stringify(await (await fetch(`${service.base}/api/documents/${docBId}/pages/1/parse/result`)).json()),
+    result: JSON.stringify(
+      await (await fetch(`${service.base}/api/documents/${docBId}/pages/1/parse/result`)).json(),
+    ),
     translations: JSON.stringify(await getTranslations(docBId, 1)),
     progress: JSON.stringify(await getProgress(docBId)),
   };
@@ -418,7 +432,10 @@ test('冲突页数与三种选择：取消零写入 → 仅补缺不触碰已有
   // 校验（零写入）：冲突页数 1、缺失页数 2。
   const page1File = path.join(service.dataDir, 'parses', docId, 'page-1.json');
   const progressFile = path.join(service.dataDir, 'progress', `${docId}.json`);
-  const beforeFiles = { page1: fs.readFileSync(page1File, 'utf8'), progress: fs.readFileSync(progressFile, 'utf8') };
+  const beforeFiles = {
+    page1: fs.readFileSync(page1File, 'utf8'),
+    progress: fs.readFileSync(progressFile, 'utf8'),
+  };
   const inspect = await postInspect(docId, bundle);
   expect(inspect.status).toBe(200);
   expect(inspect.body.matched).toBe(true);
@@ -426,7 +443,10 @@ test('冲突页数与三种选择：取消零写入 → 仅补缺不触碰已有
   expect(inspect.body.bundle.pageCount).toBe(3);
   expect(inspect.body.conflicts.conflictPages).toEqual([1]);
   expect(inspect.body.conflicts.missingPages).toEqual([2, 3]);
-  const afterFiles = { page1: fs.readFileSync(page1File, 'utf8'), progress: fs.readFileSync(progressFile, 'utf8') };
+  const afterFiles = {
+    page1: fs.readFileSync(page1File, 'utf8'),
+    progress: fs.readFileSync(progressFile, 'utf8'),
+  };
   expect(afterFiles).toEqual(beforeFiles); // 取消 = 零写入：校验端点不落任何盘
 
   // 仅导入缺失页面：只写缺失页；已有页的解析与译文（含本地独有译文）不触碰。
@@ -461,7 +481,9 @@ test('冲突页数与三种选择：取消零写入 → 仅补缺不触碰已有
   expect(overwrite.body.readingPosition).toEqual({ page: 3, zoom: 1.5 });
 
   const replaced = await getTranslations(docId, 1);
-  expect(replaced.translations.some((t) => t.sourceText === 'missing-mode keeps local translation')).toBe(false);
+  expect(replaced.translations.some((t) => t.sourceText === 'missing-mode keeps local translation')).toBe(
+    false,
+  );
   expect(replaced.translations.map((t) => t.id).sort()).toEqual([...bundleIds].sort());
 });
 
@@ -521,9 +543,9 @@ test('并发保存：导入与在途翻译并发 → 译文串行链不丢不损
   const file = path.join(service.dataDir, 'translations', docId, `${page3ParseId}.json`);
   const record = JSON.parse(fs.readFileSync(file, 'utf8'));
   expect(record.parseId).toBe(page3ParseId);
-  expect(
-    Object.values(record.translations).some((t) => t.sourceText === 'concurrent import selection'),
-  ).toBe(true);
+  expect(Object.values(record.translations).some((t) => t.sourceText === 'concurrent import selection')).toBe(
+    true,
+  );
   // 包内第 3 页译文为空：导入后文件仅含并发写入的那一条。
   expect(Object.keys(record.translations)).toHaveLength(1);
   const page1File = path.join(service.dataDir, 'translations', docId, `${bundle.pages[0].parseId}.json`);

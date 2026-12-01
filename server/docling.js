@@ -97,9 +97,7 @@ function normalizeTable(tableItem, pageNo) {
   const data = tableItem.data ?? {};
   const tableCells = data.table_cells ?? [];
   const grid = Array.isArray(data.grid) ? data.grid : [];
-  const rows = grid.map((row) =>
-    (Array.isArray(row) ? row : []).map((cell) => cellText(cell, tableCells)),
-  );
+  const rows = grid.map((row) => (Array.isArray(row) ? row : []).map((cell) => cellText(cell, tableCells)));
   // grid 缺失时退化用 table_cells 的行列偏移拼装，保证内容仍可展示。
   if (rows.length === 0 && tableCells.length > 0) {
     for (const cell of tableCells) {
@@ -113,8 +111,7 @@ function normalizeTable(tableItem, pageNo) {
   }
   const firstRowCells = grid[0] ?? [];
   const columnHeader =
-    firstRowCells.length > 0 &&
-    firstRowCells.every((c) => !c.$ref && c?.column_header === true);
+    firstRowCells.length > 0 && firstRowCells.every((c) => !c.$ref && c?.column_header === true);
   return {
     kind: 'table',
     rows,

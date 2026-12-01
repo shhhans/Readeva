@@ -28,7 +28,11 @@ function wrapText(text, font, size, maxWidth) {
   return lines;
 }
 
-function drawParagraph(page, text, { x, y, width, font, size = 11, lineHeight = 16, color = rgb(0.12, 0.14, 0.2) }) {
+function drawParagraph(
+  page,
+  text,
+  { x, y, width, font, size = 11, lineHeight = 16, color = rgb(0.12, 0.14, 0.2) },
+) {
   let cursorY = y;
   for (const line of wrapText(text, font, size, width)) {
     page.drawText(line, { x, y: cursorY, size, font, color });
@@ -45,10 +49,18 @@ function drawFooter(page, font, label, pageNo, total) {
     color: rgb(0.7, 0.72, 0.8),
   });
   page.drawText(`${label} — fixture generated for Readeva tests`, {
-    x: marginX, y: 46, size: 8, font, color: rgb(0.45, 0.48, 0.58),
+    x: marginX,
+    y: 46,
+    size: 8,
+    font,
+    color: rgb(0.45, 0.48, 0.58),
   });
   page.drawText(`${pageNo} / ${total}`, {
-    x: PAGE.width - marginX - 32, y: 46, size: 8, font, color: rgb(0.45, 0.48, 0.58),
+    x: PAGE.width - marginX - 32,
+    y: 46,
+    size: 8,
+    font,
+    color: rgb(0.45, 0.48, 0.58),
   });
 }
 
@@ -58,20 +70,30 @@ function drawTable(page, { x, y, font, bold, rows }) {
   const height = rowHeight * (rows.length + 1);
 
   page.drawRectangle({
-    x, y: y - height, width: colWidths.reduce((a, b) => a + b, 0), height,
-    borderColor: rgb(0.35, 0.38, 0.5), borderWidth: 0.8,
+    x,
+    y: y - height,
+    width: colWidths.reduce((a, b) => a + b, 0),
+    height,
+    borderColor: rgb(0.35, 0.38, 0.5),
+    borderWidth: 0.8,
   });
   rows[0].forEach((cell, i) => {
     page.drawText(cell, {
       x: x + 6 + colWidths.slice(0, i).reduce((a, b) => a + b, 0),
-      y: y - rowHeight + 6, size: 10, font: bold, color: rgb(0.1, 0.12, 0.2),
+      y: y - rowHeight + 6,
+      size: 10,
+      font: bold,
+      color: rgb(0.1, 0.12, 0.2),
     });
   });
   for (let r = 1; r < rows.length; r += 1) {
     rows[r].forEach((cell, i) => {
       page.drawText(cell, {
         x: x + 6 + colWidths.slice(0, i).reduce((a, b) => a + b, 0),
-        y: y - rowHeight * (r + 1) + 6, size: 10, font, color: rgb(0.15, 0.17, 0.24),
+        y: y - rowHeight * (r + 1) + 6,
+        size: 10,
+        font,
+        color: rgb(0.15, 0.17, 0.24),
       });
     });
   }
@@ -80,16 +102,20 @@ function drawTable(page, { x, y, font, bold, rows }) {
   for (const w of colWidths.slice(0, -1)) {
     cx += w;
     page.drawLine({
-      start: { x: cx, y }, end: { x: cx, y: y - height },
-      thickness: 0.6, color: rgb(0.55, 0.58, 0.68),
+      start: { x: cx, y },
+      end: { x: cx, y: y - height },
+      thickness: 0.6,
+      color: rgb(0.55, 0.58, 0.68),
     });
   }
   // 行分隔线
   for (let r = 1; r < rows.length; r += 1) {
     const ry = y - rowHeight * r;
     page.drawLine({
-      start: { x, y: ry }, end: { x: x + colWidths.reduce((a, b) => a + b, 0), y: ry },
-      thickness: 0.6, color: rgb(0.55, 0.58, 0.68),
+      start: { x, y: ry },
+      end: { x: x + colWidths.reduce((a, b) => a + b, 0), y: ry },
+      thickness: 0.6,
+      color: rgb(0.55, 0.58, 0.68),
     });
   }
 }
@@ -110,10 +136,18 @@ async function makeDocument({ title, label, pages, file }) {
     const page = doc.addPage([PAGE.width, PAGE.height]);
 
     page.drawText(`${label} · Chapter ${Math.ceil(i / 2)}`, {
-      x: marginX, y: 780, size: 20, font: bold, color: rgb(0.1, 0.15, 0.4),
+      x: marginX,
+      y: 780,
+      size: 20,
+      font: bold,
+      color: rgb(0.1, 0.15, 0.4),
     });
     page.drawText(`Page ${i} of ${pages}`, {
-      x: PAGE.width - marginX - 70, y: 784, size: 10, font, color: rgb(0.4, 0.43, 0.52),
+      x: PAGE.width - marginX - 70,
+      y: 784,
+      size: 10,
+      font,
+      color: rgb(0.4, 0.43, 0.52),
     });
 
     drawParagraph(
@@ -130,7 +164,10 @@ async function makeDocument({ title, label, pages, file }) {
 
     if (i === 3) {
       drawTable(page, {
-        x: marginX, y: 560, font, bold,
+        x: marginX,
+        y: 560,
+        font,
+        bold,
         rows: [
           ['Item', 'Qty', 'Location'],
           ['Service manual', '1', 'Chapter 3'],
@@ -143,16 +180,30 @@ async function makeDocument({ title, label, pages, file }) {
     if (i === 6) {
       // 矢量图形（模拟插页图示）
       page.drawRectangle({
-        x: marginX, y: 380, width: 220, height: 140,
-        color: rgb(0.9, 0.92, 1), borderColor: rgb(0.3, 0.34, 0.55), borderWidth: 1,
+        x: marginX,
+        y: 380,
+        width: 220,
+        height: 140,
+        color: rgb(0.9, 0.92, 1),
+        borderColor: rgb(0.3, 0.34, 0.55),
+        borderWidth: 1,
       });
       page.drawCircle({ x: marginX + 110, y: 450, size: 48, color: rgb(0.35, 0.42, 0.9) });
       page.drawRectangle({
-        x: marginX + 300, y: 400, width: 160, height: 100,
-        color: rgb(1, 0.85, 0.6), borderColor: rgb(0.75, 0.5, 0.2), borderWidth: 1,
+        x: marginX + 300,
+        y: 400,
+        width: 160,
+        height: 100,
+        color: rgb(1, 0.85, 0.6),
+        borderColor: rgb(0.75, 0.5, 0.2),
+        borderWidth: 1,
       });
       page.drawText('Figure 6-1 layout diagram', {
-        x: marginX, y: 356, size: 10, font: bold, color: rgb(0.2, 0.24, 0.4),
+        x: marginX,
+        y: 356,
+        size: 10,
+        font: bold,
+        color: rgb(0.2, 0.24, 0.4),
       });
     }
 

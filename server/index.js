@@ -5,7 +5,12 @@ import { Library, InvalidPdfError } from './library.js';
 import { DoclingAdapter } from './docling.js';
 import { ParseStore } from './parse-store.js';
 import { ParseTaskManager, buildParseProgress } from './page-tasks.js';
-import { DictionaryStore, DictionaryNotPreparedError, normalizeLookupKey, MAX_LOOKUP_LENGTH } from './dictionary.js';
+import {
+  DictionaryStore,
+  DictionaryNotPreparedError,
+  normalizeLookupKey,
+  MAX_LOOKUP_LENGTH,
+} from './dictionary.js';
 import {
   MiniMaxTranslator,
   MinimaxServiceError,
@@ -22,12 +27,7 @@ import {
   blockSourceKey,
   translationId,
 } from './translations.js';
-import {
-  buildBundle,
-  inspectBundle,
-  applyBundleImport,
-  BundleError,
-} from './bundle.js';
+import { buildBundle, inspectBundle, applyBundleImport, BundleError } from './bundle.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -44,36 +44,27 @@ const dataDirOption =
 
 const config = {
   host: parseArg(process.argv, '--host') ?? process.env.READEVA_HOST ?? '127.0.0.1',
-  port: Number(
-    parseArg(process.argv, '--port') ?? process.env.READEVA_PORT ?? 8787,
-  ),
+  port: Number(parseArg(process.argv, '--port') ?? process.env.READEVA_PORT ?? 8787),
   dataDir: dataDirOption,
   // Docling 解析服务地址（服务端配置，客户端不接触解析服务地址与密钥）。
-  doclingUrl:
-    parseArg(process.argv, '--docling-url') ?? process.env.READEVA_DOCLING_URL ?? '',
+  doclingUrl: parseArg(process.argv, '--docling-url') ?? process.env.READEVA_DOCLING_URL ?? '',
   doclingPollIntervalMs: Number(
     parseArg(process.argv, '--docling-poll-interval-ms') ??
       process.env.READEVA_DOCLING_POLL_INTERVAL_MS ??
       500,
   ),
   doclingTimeoutMs: Number(
-    parseArg(process.argv, '--docling-timeout-ms') ??
-      process.env.READEVA_DOCLING_TIMEOUT_MS ??
-      300_000,
+    parseArg(process.argv, '--docling-timeout-ms') ?? process.env.READEVA_DOCLING_TIMEOUT_MS ?? 300_000,
   ),
   // 页解析并发上限（Issue #5）：与解析服务能力匹配，默认 2（docling_service 线程池
   // 同步为 2，共享已加载模型），最小 1；本机 2GB pagefile 建议不超过 2。
   parseConcurrency: Number(
-    parseArg(process.argv, '--parse-concurrency') ??
-      process.env.READEVA_PARSE_CONCURRENCY ??
-      2,
+    parseArg(process.argv, '--parse-concurrency') ?? process.env.READEVA_PARSE_CONCURRENCY ?? 2,
   ),
   // 背景扫全派发节流固定覆盖（毫秒）：>0 时使用固定间隔；0/未设置 = 动态 pacing
   // （间隔 = 最近转换耗时估计 × 系数）。
   parseSweepDelayMs: Number(
-    parseArg(process.argv, '--parse-sweep-delay-ms') ??
-      process.env.READEVA_PARSE_SWEEP_DELAY_MS ??
-      0,
+    parseArg(process.argv, '--parse-sweep-delay-ms') ?? process.env.READEVA_PARSE_SWEEP_DELAY_MS ?? 0,
   ),
   // 动态 pacing 系数：间隔 = 估计转换耗时 × 系数（默认 0.5；>0.5 时并发 2 出现 CPU 空隙）。
   parseSweepPacingFactor: Number(
@@ -87,9 +78,7 @@ const config = {
   // 阅读视图内 8s 慢刷新心跳被稀释后仍需留足余量，避免正常阅读被误判退出；
   // 默认值必须大于客户端心跳间隔（README 注明取舍）。
   clientGraceMs: Number(
-    parseArg(process.argv, '--client-grace-ms') ??
-      process.env.READEVA_CLIENT_GRACE_MS ??
-      300000,
+    parseArg(process.argv, '--client-grace-ms') ?? process.env.READEVA_CLIENT_GRACE_MS ?? 300000,
   ),
   // ECDICT 离线词典目录（Issue #7）：构建产物所在目录（scripts/build-dictionary.mjs 产出）。
   ecdictDir:
@@ -108,9 +97,7 @@ const config = {
   minimaxApiKey: process.env[MINIMAX_API_KEY_ENV] ?? '',
   // 单次翻译超时（毫秒）：MiniMax-M3.1-Flash 为思考型模型，留足长译文余量。
   minimaxTimeoutMs: Number(
-    parseArg(process.argv, '--minimax-timeout-ms') ??
-      process.env.READEVA_MINIMAX_TIMEOUT_MS ??
-      120_000,
+    parseArg(process.argv, '--minimax-timeout-ms') ?? process.env.READEVA_MINIMAX_TIMEOUT_MS ?? 120_000,
   ),
 };
 
@@ -124,9 +111,7 @@ const parseStore = new ParseStore(config.dataDir);
 const doclingAdapter = config.doclingUrl
   ? new DoclingAdapter({
       baseUrl: config.doclingUrl,
-      pollIntervalMs: Number.isFinite(config.doclingPollIntervalMs)
-        ? config.doclingPollIntervalMs
-        : 500,
+      pollIntervalMs: Number.isFinite(config.doclingPollIntervalMs) ? config.doclingPollIntervalMs : 500,
       timeoutMs: Number.isFinite(config.doclingTimeoutMs) ? config.doclingTimeoutMs : 300_000,
     })
   : null;
@@ -160,7 +145,10 @@ app.use(express.static(path.join(repoRoot, 'web')));
 const pdfjsRoot = path.join(repoRoot, 'node_modules', 'pdfjs-dist');
 app.use('/vendor/pdfjs/build', express.static(path.join(pdfjsRoot, 'legacy', 'build'), { maxAge: '1d' }));
 app.use('/vendor/pdfjs/cmaps', express.static(path.join(pdfjsRoot, 'cmaps'), { maxAge: '1d' }));
-app.use('/vendor/pdfjs/standard_fonts', express.static(path.join(pdfjsRoot, 'standard_fonts'), { maxAge: '1d' }));
+app.use(
+  '/vendor/pdfjs/standard_fonts',
+  express.static(path.join(pdfjsRoot, 'standard_fonts'), { maxAge: '1d' }),
+);
 
 /* ---------------- 成果包导出/导入（Issue #10） ---------------- */
 
@@ -186,8 +174,7 @@ app.get('/api/documents/:id/bundle', async (req, res, next) => {
     if (!doc) return;
     parseTasks?.touch(doc.id);
     const bundle = await buildBundle({ library, parseStore, translationStore, docId: doc.id });
-    const safeName =
-      `${doc.name.replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 120) || 'readeva'}.readeva.json`;
+    const safeName = `${doc.name.replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 120) || 'readeva'}.readeva.json`;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     // RFC 6266：ASCII 回退名 + filename*（保留 UTF-8 文档名）。
     res.setHeader(
@@ -519,7 +506,8 @@ app.get('/api/documents/:id/pages/:page/parse/result', (req, res) => {
   const page = resolvePageParam(req, res);
   if (page === null) return;
   // 结果获取 = 客户端活动（会话存续，Issue #6）。
-  parseTasks?.touch(req.params.id);  const record = parseStore.getRecord(req.params.id, page);
+  parseTasks?.touch(req.params.id);
+  const record = parseStore.getRecord(req.params.id, page);
   if (!record || record.status !== 'succeeded') {
     return res.status(404).json({ error: 'parse result not found' });
   }
@@ -726,9 +714,7 @@ app.post('/api/documents/:id/pages/:page/translations', async (req, res, next) =
         .json({ error: 'page parse is not available', parseId: current?.parseId ?? null });
     }
     if (current.parseId !== parseId) {
-      return res
-        .status(409)
-        .json({ error: 'page parse has been replaced', parseId: current.parseId });
+      return res.status(409).json({ error: 'page parse has been replaced', parseId: current.parseId });
     }
 
     // 内容块来源：块必须存在于当前解析结果且携带可翻译文本。
@@ -882,9 +868,7 @@ app.delete('/api/documents/:id/pages/:page/translations', async (req, res, next)
         .json({ error: 'page parse is not available', parseId: current?.parseId ?? null });
     }
     if (current.parseId !== parseId) {
-      return res
-        .status(409)
-        .json({ error: 'page parse has been replaced', parseId: current.parseId });
+      return res.status(409).json({ error: 'page parse has been replaced', parseId: current.parseId });
     }
 
     const removed = await translationStore.remove(doc.id, parseId, sourceKey, targetLanguage);
@@ -928,9 +912,7 @@ const server = app.listen(config.port, config.host, () => {
   const host = addr.address === '::' ? '127.0.0.1' : addr.address;
   console.log(`Readeva service listening on http://${host}:${addr.port}`);
   console.log(`Readeva data dir: ${library.dataDir}`);
-  console.log(
-    `Readeva docling service: ${doclingAdapter ? config.doclingUrl : 'not configured'}`,
-  );
+  console.log(`Readeva docling service: ${doclingAdapter ? config.doclingUrl : 'not configured'}`);
   console.log(`Readeva dictionary dir: ${config.ecdictDir}`);
   console.log(
     `Readeva translation service: ${minimaxTranslator.configured ? MINIMAX_MODEL : 'not configured (set MINIMAX_API_KEY)'}`,

@@ -147,7 +147,7 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 
 ## 真实 Docling 与 MiniMax 接入验证
 
-非自动化层，验收时以真实服务执行。**Docling**（脚本已入库：仓库根目录运行 `node scripts/verify-real-docling.mjs`，结果记录见 PR 描述）。**MiniMax（Issue #8）**：`node scripts/verify-real-minimax.mjs`（需环境变量 `MINIMAX_API_KEY`——中国站密钥；脚本以默认中国站地址 `https://api.minimax.cn/v1`、固定模型 MiniMax-M3.1-Flash 真实调用，导入指定 PDF 解析代表页，真实翻译块+选文、验证复用与重启恢复、浏览器真实链路截图留档 `.tmp/real-minimax-panel.png`；退出时 `taskkill /PID <pid> /T /F` 杀整棵进程树、探测 5001/8899 健康端口已不可达，无残留进程）。脚本不打印、不落盘密钥。结果记录见 PR 描述。脚本退出清理自证（Windows）：启动即以 `READEVA_VERIFY_PYTHON`（默认环境内 python.exe，绕过 conda 包装层）直连 docling，成功与异常退出路径均用 `taskkill /PID <pid> /T /F` 杀整棵进程树、等待子进程 exit（8s 超时）并探测 5001/8899 健康端口已不可达，防止 uvicorn 孙进程（~2GB）残留；端口仍可达时打警告（可能是外部遗留进程）：
+非自动化层，验收时以真实服务执行。**Docling**（脚本已入库：需设置环境变量 `READEVA_VERIFY_PYTHON` 与 `READEVA_VERIFY_PDF`，仓库根目录运行 `node scripts/verify-real-docling.mjs`，结果记录见 PR 描述）。**MiniMax（Issue #8）**：`node scripts/verify-real-minimax.mjs`（需环境变量 `MINIMAX_API_KEY`——中国站密钥，以及 `READEVA_VERIFY_PYTHON`、`READEVA_VERIFY_PDF`；脚本以默认中国站地址 `https://api.minimax.cn/v1`、固定模型 MiniMax-M3.1-Flash 真实调用，导入指定 PDF 解析代表页，真实翻译块+选文、验证复用与重启恢复、浏览器真实链路截图留档 `.tmp/real-minimax-panel.png`；退出时 `await taskkill /PID <pid> /T /F` 杀整棵进程树、探测 5001/8899 健康端口已不可达并清理临时目录，无残留进程）。脚本不打印、不落盘密钥。结果记录见 PR 描述。脚本退出清理自证（Windows）：启动时由必填环境变量 `READEVA_VERIFY_PYTHON` 指定 docling 环境 python 可执行文件（无本机硬编码回退路径），成功与异常退出路径均通过 `scripts/lib/proc.mjs` 执行 `await taskkill /PID <pid> /T /F` 杀整棵进程树、等待子进程 exit（8s 超时）、探测 5001/8899 健康端口已不可达并在 `finally` 中删除 `os.tmpdir()/readeva-real-*` 临时目录，防止 uvicorn 孙进程（~2GB）与临时文件残留；端口仍可达时打警告（可能是外部遗留进程）：
 
 1. 启动解析服务：`conda run -n readeva python -m uvicorn docling_service.main:app --host 127.0.0.1 --port 5001`（conda 环境 `readeva`，docling 2.153.0）。
 2. 启动 Readeva 服务：`npm start -- --docling-url http://127.0.0.1:5001`。
@@ -160,6 +160,16 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 ## 运行
 
 ```powershell
+# JS/Node 静态检查与格式化校验（Biome）
+npm run check
+
+# Python 静态检查、字节码编译与单元测试（与 CI 锁定一致）
+uvx ruff==0.17.6 check docling_service tests/python
+uvx ruff==0.17.6 format --check docling_service tests/python
+python -m py_compile docling_service/__init__.py docling_service/runtime.py docling_service/main.py
+python -m unittest discover -s tests/python -p "test_*.py" -v
+
+# Playwright 端到端测试（单次串行执行）
 npx playwright install chromium   # 首次
 npm test
 ```
@@ -167,6 +177,7 @@ npm test
 - 测试使用临时数据目录（`os.tmpdir()` 下随机目录），不污染开发书库。
 - 服务重启用例验证「关闭浏览器/重启服务后恢复」契约：位置与解析保存在服务端，新浏览器会话即应用重启。
 - 失败时 `test-results/`、`playwright-report/` 保留 trace 与报告。
+- **Windows 老工作树（`core.autocrlf=true`）行尾排障**：本仓库由 `.gitattributes`（`* text=auto eol=lf`）与 Biome `formatter.lineEnding: "lf"` 统一约束 LF 行尾。老工作树拉取后，未被本次拉取触碰的文件可能仍在工作树中残留 CRLF，表现为 `git status` 完全干净但 `npm run check` 报格式化/行尾错误（`git add --renormalize .`、`git checkout -- .`、`git restore --worktree .` 均不会刷新这些残留 CRLF 文件）。处理方式（二选一）：① 确认 `git status` 无未提交改动后执行 `git rm --cached -r . && git reset --hard` 按 `.gitattributes` 重新检出 LF；② 或执行 `npm run format` 将 Biome 覆盖文件改写为 LF。
 
 ## 固定数据
 

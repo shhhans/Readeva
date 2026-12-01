@@ -159,11 +159,14 @@ test('重启服务后，新浏览器会话恢复上次阅读页与缩放', async
   await expect(page.locator('#viewer')).toHaveAttribute('data-page', '7');
   const docId = new URL(page.url()).hash.split('/').pop();
   await expect
-    .poll(async () => {
-      const res = await page.request.get(`${service.base}/api/documents/${docId}/progress`);
-      const { progress } = await res.json();
-      return String(progress.page);
-    }, { timeout: 8000 })
+    .poll(
+      async () => {
+        const res = await page.request.get(`${service.base}/api/documents/${docId}/progress`);
+        const { progress } = await res.json();
+        return String(progress.page);
+      },
+      { timeout: 8000 },
+    )
     .toBe('7');
 
   await context.close();

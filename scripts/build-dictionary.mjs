@@ -95,14 +95,14 @@ export function assertCsvIsDictionary({ text, fileName }) {
   if (head.startsWith('<!doctype html') || head.startsWith('<html') || head.startsWith('<?xml')) {
     throw new Error(
       `dictionary csv is not a CSV file: ${fileName} looks like an HTML/XML page ` +
-      '(downloaded an error page instead of ecdict.csv) — please re-download ' +
-      'https://raw.githubusercontent.com/skywind3000/ECDICT/master/ecdict.csv',
+        '(downloaded an error page instead of ecdict.csv) — please re-download ' +
+        'https://raw.githubusercontent.com/skywind3000/ECDICT/master/ecdict.csv',
     );
   }
   if (head.startsWith('version https://git-lfs.github.com/spec')) {
     throw new Error(
       `dictionary csv is a Git LFS pointer, not the dictionary data: ${fileName} — ` +
-      "please download the raw file (git lfs pull or the raw.githubusercontent.com URL)",
+        'please download the raw file (git lfs pull or the raw.githubusercontent.com URL)',
     );
   }
 }
@@ -116,14 +116,14 @@ export function assertCsvHeader(header) {
   if (missing.length > 0) {
     throw new Error(
       `unexpected csv header: missing column(s) ${missing.join(',')} ` +
-      `(expected first row with '${CSV_COLUMNS.join(',')}', got ${header.slice(0, 5).join(',')})`,
+        `(expected first row with '${CSV_COLUMNS.join(',')}', got ${header.slice(0, 5).join(',')})`,
     );
   }
   if (header.length !== CSV_COLUMNS.length) {
     throw new Error(
       `unexpected csv header: expected ${CSV_COLUMNS.length} columns ` +
-      `('${CSV_COLUMNS.join(',')}'), got ${header.length} ('${header.join(',')}') — ` +
-      'if upstream added a column, update CSV_COLUMNS in this script',
+        `('${CSV_COLUMNS.join(',')}'), got ${header.length} ('${header.join(',')}') — ` +
+        'if upstream added a column, update CSV_COLUMNS in this script',
     );
   }
 }
@@ -232,17 +232,11 @@ function rowToEntry(row) {
  *
  * 全部产物先写入临时目录、整体就绪后原子换入 outDir，中断不会留下半成品。
  */
-export async function buildDictionary({
-  csvPath,
-  outDir,
-  sourceUrl,
-  minEntries = DEFAULT_MIN_ENTRIES,
-}) {
+export async function buildDictionary({ csvPath, outDir, sourceUrl, minEntries = DEFAULT_MIN_ENTRIES }) {
   csvPath = path.resolve(csvPath);
   outDir = path.resolve(outDir ?? path.join(repoRoot, 'data', 'dict', 'ecdict'));
   sourceUrl = sourceUrl ?? 'https://github.com/skywind3000/ECDICT（ecdict.csv）';
-  minEntries =
-    Number.isFinite(minEntries) && minEntries >= 0 ? Math.floor(minEntries) : DEFAULT_MIN_ENTRIES;
+  minEntries = Number.isFinite(minEntries) && minEntries >= 0 ? Math.floor(minEntries) : DEFAULT_MIN_ENTRIES;
 
   const csvBytes = fs.readFileSync(csvPath);
   const text = csvBytes.toString('utf8');
@@ -288,8 +282,8 @@ export async function buildDictionary({
   if (entries.size < minEntries) {
     throw new Error(
       `dictionary csv looks wrong: only ${entries.size} entries parsed ` +
-      `(expected at least ${minEntries}) — the downloaded file is probably an HTML error page ` +
-      'or a truncated download; please re-download ecdict.csv and retry',
+        `(expected at least ${minEntries}) — the downloaded file is probably an HTML error page ` +
+        'or a truncated download; please re-download ecdict.csv and retry',
     );
   }
 
@@ -397,7 +391,9 @@ function parseArg(argv, flag) {
 export async function main(argv) {
   const csvPath = parseArg(argv, '--csv');
   if (!csvPath) {
-    console.error('用法: node scripts/build-dictionary.mjs --csv <ecdict.csv 路径> [--out <输出目录>] [--min-entries <下限>]');
+    console.error(
+      '用法: node scripts/build-dictionary.mjs --csv <ecdict.csv 路径> [--out <输出目录>] [--min-entries <下限>]',
+    );
     console.error('  --csv  下载好的 ecdict.csv（ECDICT 仓库 master 分支，约 63MB）');
     console.error('  --out  输出目录（默认 <项目目录>\\data\\dict\\ecdict，服务默认从此读取）');
     console.error(
@@ -414,7 +410,9 @@ export async function main(argv) {
       : Number(process.env.READEVA_DICT_MIN_ENTRIES ?? DEFAULT_MIN_ENTRIES);
   try {
     const summary = await buildDictionary({ csvPath, outDir, minEntries });
-    console.log(`词典构建完成：${summary.entryCount} 条词条（去重 ${summary.duplicates}，跳过 ${summary.skipped}）`);
+    console.log(
+      `词典构建完成：${summary.entryCount} 条词条（去重 ${summary.duplicates}，跳过 ${summary.skipped}）`,
+    );
     console.log(`输出目录: ${summary.outDir}`);
     for (const [file, bytes] of Object.entries(summary.files)) {
       console.log(`  ${file}: ${(bytes / 1024 / 1024).toFixed(1)} MB`);

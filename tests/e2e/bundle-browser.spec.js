@@ -194,7 +194,9 @@ test('成果往返：独立书库行导入覆盖 → 解析/译文/阅读位置�
     // 服务端已恢复导出时刻的阅读位置（书库行「上次阅读」列同步刷新）。
     const progress = await j(`${serviceB.base}/api/documents/${docId}/progress`);
     expect(progress.body.progress).toEqual(expect.objectContaining({ page: 2, zoom: 1.2 }));
-    await expect(page.locator(`tr:has(button[data-bundle-export][data-doc-id="${docId}"]) .last-read`)).toContainText('第 2 页');
+    await expect(
+      page.locator(`tr:has(button[data-bundle-export][data-doc-id="${docId}"]) .last-read`),
+    ).toContainText('第 2 页');
 
     // 全新浏览器会话重开（模拟重开/换机）：恢复到导出时刻的阅读位置（第 2 页、120%），
     // 解析内容与「已有译文」直接取回。
@@ -247,13 +249,9 @@ test('三种冲突选择：冲突页数展示 → 取消零写入 → 仅补缺�
   // 取消：零写入（本地独有译文仍在、第 2 页仍缺失）。
   await page.locator('#bundle-conflict-view button[value="cancel"]').click();
   await expect(page.locator('#bundle-dialog')).toBeHidden();
-  const keptList = await (
-    await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`)
-  ).json();
+  const keptList = await (await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`)).json();
   expect(keptList.translations.some((t) => t.sourceText === 'library keeps local selection')).toBe(true);
-  const page2Status = await (
-    await fetch(`${service.base}/api/documents/${docId}/pages/2/parse`)
-  ).json();
+  const page2Status = await (await fetch(`${service.base}/api/documents/${docId}/pages/2/parse`)).json();
   expect(page2Status.status).toBe('idle');
 
   // 仅导入缺失页面：补缺第 2 页，已有页解析与译文（含本地独有译文）不触碰。
@@ -266,9 +264,7 @@ test('三种冲突选择：冲突页数展示 → 取消零写入 → 仅补缺�
     await fetch(`${service.base}/api/documents/${docId}/pages/2/parse/result`)
   ).json();
   expect(page2After.parse.parseId).toBe(bundlePage2ParseId);
-  const keptAfter = await (
-    await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`)
-  ).json();
+  const keptAfter = await (await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`)).json();
   expect(keptAfter.translations.some((t) => t.sourceText === 'library keeps local selection')).toBe(true);
 
   // 覆盖已有页面：包内页解析 + 绑定译文整体替换（本地独有译文被清除）。
@@ -277,9 +273,7 @@ test('三种冲突选择：冲突页数展示 → 取消零写入 → 仅补缺�
   await expect(page.locator('#bundle-dialog')).toBeHidden();
   await expect(page.locator('#bundle-status')).toContainText('导入完成：写入 8 页');
   await expect(page.locator('#bundle-status')).toContainText('覆盖已有 8、补缺 0');
-  const replaced = await (
-    await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`)
-  ).json();
+  const replaced = await (await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`)).json();
   expect(replaced.translations.some((t) => t.sourceText === 'library keeps local selection')).toBe(false);
   expect(replaced.translations.length).toBe(bundle.pages[0].translations.length);
 });
