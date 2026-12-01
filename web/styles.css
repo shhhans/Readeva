@@ -736,20 +736,21 @@ dialog input {
 /* ---------------- 区域树与双层定位（Issue #35） ---------------- */
 
 /* 原页覆盖层：区域框（Heron 原始预测，蓝）在下层；文字框（行级单元，琥珀）在上层
-   ——重叠处点击命中文字（验收 7）；区域框未被覆盖的部分/边框带仍可点击定位区域。 */
+   ——重叠处点击命中文字（验收 7）；区域框未被覆盖的部分/边框带仍可点击定位区域。
+   覆盖框默认完全透明无边框（与旧版 .page-block-box 一致）：不遮挡阅读，仅悬浮
+   （.hot）或选中（.active）时按需显现——区域框蓝虚线/实线，文字框琥珀实线，
+   .active 强于 .hot；无常显开关（阅读器永远默认隐藏、按需浮现）。 */
 .page-region-box {
   position: absolute;
   pointer-events: auto;
   cursor: pointer;
   border-radius: 2px;
-  border: 1.5px dashed rgba(37, 99, 235, 0.55);
-  background: rgba(37, 99, 235, 0.05);
   z-index: 1;
 }
 
 .page-region-box.hot {
   background: rgba(37, 99, 235, 0.16);
-  border-color: rgba(37, 99, 235, 0.9);
+  border: 1.5px dashed rgba(37, 99, 235, 0.9);
   box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.3);
 }
 
@@ -764,14 +765,12 @@ dialog input {
   pointer-events: auto;
   cursor: pointer;
   border-radius: 2px;
-  border: 1px solid rgba(217, 119, 6, 0.55);
-  background: rgba(217, 119, 6, 0.06);
   z-index: 2;
 }
 
 .page-text-box.hot {
   background: rgba(217, 119, 6, 0.2);
-  border-color: rgba(217, 119, 6, 0.95);
+  border: 1px solid rgba(217, 119, 6, 0.95);
   box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.35);
 }
 

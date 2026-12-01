@@ -1,5 +1,5 @@
 import { RENDER_EVENT } from './pdf-viewer.js';
-import { BLOCKS_CHANGED_EVENT } from './parse-panel.js';
+import { BLOCKS_CHANGED_EVENT, LAYER_EXPAND_EVENT } from './parse-panel.js';
 import { escapeSelector } from './dom-utils.js';
 
 const TOAST_AUTO_HIDE_MS = 3000;
@@ -23,10 +23,16 @@ function parseEntry(kind, id) {
  *
  * - 原页覆盖层：按 bbox（PDF 坐标）叠加两层定位框——**区域层**（Heron 原始区域框）
  *   与**文字层**（行级文字单元框）；旧版解析成果回退单层内容块框；
+ * - 覆盖框默认完全透明无边框（不遮挡阅读），仅悬浮（.hot）或选中（.active）时按需
+ *   显现，且严格一对一：悬浮/选中文字单元只显文字框，悬浮/选中区域只显区域框；
  * - 命中优先级：文字框叠在区域框上层，重叠处点击命中文字；区域框未被文字覆盖的
  *   部分（含边框带）与右侧区域节点仍可定位区域整体；
  * - 悬浮仅互相高亮（.hot）；点击才滚动另一侧至对应对象（.active 选中态独占，
- *   选中对象强化高亮）；
+ *   选中对象强化高亮，鼠标移开不消失）；点击原页空白处或按 Escape（无弹层/
+ *   工具条时）清除选中态；
+ * - 折叠内容层（如默认折叠的 furniture）：原页热区照常悬浮；点击原页框先经
+ *   DOM CustomEvent 请求解析面板展开该层再滚动定位（避免对 display:none 节点
+ *   滚动失效）；
  * - 位置不可用：内容照常展示；悬浮静默；主动定位失败给 toast 提示，不打断阅读。
  *
  * 数据来源全部为 DOM（data-bbox / data-*-id）与渲染事件，组件间零耦合。
@@ -125,6 +131,23 @@ export class PageLinkage {
       const blockBox = target?.closest?.('.page-block-box');
       if (blockBox) this.locateOnPanel(parseEntry('block', blockBox.dataset.blockId));
     };
+    // 点击 #viewer 空白处（未命中任何覆盖框）清除选中态；命中覆盖框的点击由
+    // 覆盖层点击处理管理选中态，不属于空白处。
+    this.onViewerClick = (event) => {
+      const target = event.target;
+      if (target?.closest?.('.page-region-box, .page-text-box, .page-block-box')) return;
+      if (this.activeEntry) this.setActive(null);
+    };
+    // Escape 清除选中态：模态对话框或选词/翻译工具条打开时由既有弹层/工具条
+    // 消费 Escape，不清除选中态（不误清、不冲突）。用 capture 阶段监听，先于
+    // 工具条的冒泡监听执行，读到的是按键前的工具条状态（工具条监听器随后才隐藏它）。
+    this.onKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      if (document.querySelector('dialog[open]')) return;
+      const toolbar = document.querySelector('#selection-toolbar');
+      if (toolbar && !toolbar.hidden) return;
+      if (this.activeEntry) this.setActive(null);
+    };
   }
 
   /** 绑定事件（阅读视图元素常驻 DOM，构造后绑定一次即可）。 */
@@ -137,6 +160,8 @@ export class PageLinkage {
     this.overlay.addEventListener('mouseover', this.onOverlayOver);
     this.overlay.addEventListener('mouseleave', this.onOverlayLeave);
     this.overlay.addEventListener('click', this.onOverlayClick);
+    this.viewer.addEventListener('click', this.onViewerClick);
+    document.addEventListener('keydown', this.onKeyDown, true);
   }
 
   /* ---------------- 覆盖层 ---------------- */
@@ -323,6 +348,15 @@ export class PageLinkage {
     if (!entry) return;
     const node = this.queryPanelNode(entry);
     if (!node) return; // 内容尚未就绪：静默
+    // 节点在内容层内（如默认折叠的 furniture）时先请求解析面板展开该层，再滚动
+    // 定位：display:none 的节点几何不可用，直接滚动会退化为回到顶部。展开是面板
+    // 内部状态，经 DOM CustomEvent 请求（跨面板零耦合），面板自行同步展开状态。
+    const layer = node.closest('.parse-layer');
+    if (layer) {
+      this.panel.dispatchEvent(
+        new CustomEvent(LAYER_EXPAND_EVENT, { detail: { layer: layer.dataset.layer ?? '' } }),
+      );
+    }
     this.setActive(entry);
     this.scrollToCenter(this.content, node);
   }

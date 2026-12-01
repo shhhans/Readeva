@@ -249,25 +249,108 @@ test('furniture 默认折叠，展开后可查看与定位（页脚区域与文�
   await expect(page.locator('.parse-furniture .layer-body')).toBeHidden();
 });
 
+test('furniture 折叠态：原页热区可悬浮显框，点击原页 furniture 框自动展开并定位', async ({ page }) => {
+  await openReader(page);
+
+  const footerUnitId = await unitIdByText(page, 'r5', 'verify identity');
+  const footerUnitBox = page.locator(`.page-text-box[data-text-unit-id="${footerUnitId}"]`);
+
+  // 折叠期间：原页页脚热区仍可悬浮显框（严格一对一：只显文字框），右侧保持折叠。
+  await footerUnitBox.hover();
+  await expect(footerUnitBox).toHaveClass(/hot/);
+  await expect(page.locator('.page-region-box.hot')).toHaveCount(0);
+  await expect(page.locator('.parse-furniture')).toHaveAttribute('data-collapsed', 'true');
+  await page.hover('#reader-title');
+  await expect(footerUnitBox).not.toHaveClass(/hot/);
+
+  // 右侧先滚离顶部：点击原页 furniture 框必须是「先展开再滚动定位」，而非无效滚动。
+  await page.locator('#parse-content').evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+
+  // 点击原页 furniture 文字框：自动展开 .parse-furniture（状态四件套同步），再选中定位。
+  await footerUnitBox.click();
+  const furniture = page.locator('.parse-furniture');
+  await expect(furniture).toHaveAttribute('data-collapsed', 'false');
+  await expect(furniture.locator('.layer-body')).toBeVisible();
+  await expect(furniture.locator('.layer-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(furniture.locator('.layer-chevron')).toHaveText('▾');
+
+  // 选中与滚动定位：原页文字框与右侧文字单元均带选中态，节点进入可视区。
+  await expect(footerUnitBox).toHaveClass(/active/);
+  const footerUnitNode = page.locator(`.parse-text-unit[data-text-unit-id="${footerUnitId}"]`);
+  await expect(footerUnitNode).toHaveClass(/active/);
+  await expect(footerUnitNode).toBeInViewport();
+});
+
+test('原页覆盖框默认透明无边框：无交互时不遮挡阅读', async ({ page }) => {
+  await openReader(page);
+
+  // 无任何悬浮/选中：区域框与文字框（与旧版块框一致）背景透明、无边框，阅读不被遮挡。
+  const styles = await page.evaluate(() => {
+    const pick = (selector) => {
+      const el = document.querySelector(selector);
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      return {
+        background: cs.backgroundColor,
+        borderTopStyle: cs.borderTopStyle,
+        borderTopWidth: cs.borderTopWidth,
+      };
+    };
+    return { region: pick('.page-region-box'), text: pick('.page-text-box') };
+  });
+  expect(styles.region, '区域框存在').not.toBeNull();
+  expect(styles.text, '文字框存在').not.toBeNull();
+  for (const kind of ['region', 'text']) {
+    expect(styles[kind].background, `${kind} 框背景透明`).toBe('rgba(0, 0, 0, 0)');
+    expect(styles[kind].borderTopStyle, `${kind} 框无边框`).toBe('none');
+    expect(styles[kind].borderTopWidth, `${kind} 框边框宽度为零`).toBe('0px');
+  }
+
+  // 默认无 hot/active 残留（隐藏、按需浮现的前提）。
+  await expect(page.locator('.page-region-box.hot, .page-text-box.hot')).toHaveCount(0);
+  await expect(page.locator('.page-region-box.active, .page-text-box.active')).toHaveCount(0);
+});
+
 test('原页双层框：命中文字优先，区域边框仍可定位区域整体，选中强化高亮', async ({ page }) => {
   await openReader(page);
 
-  // 双层框数量与颜色层区分（区域框蓝、文字框琥珀，类名区分）。
+  // 双层框数量（区域框蓝、文字框琥珀，类名与层级区分）。
   await expect(page.locator('.page-region-box')).toHaveCount(REGION_COUNT);
   await expect(page.locator('.page-text-box')).toHaveCount(BOXED_UNIT_COUNT);
-  const boxColors = await page.evaluate(() => {
-    const region = document.querySelector('.page-region-box');
-    const text = document.querySelector('.page-text-box');
-    return {
-      region: getComputedStyle(region).borderColor,
-      text: getComputedStyle(text).borderColor,
-    };
-  });
-  expect(boxColors.region).not.toBe(boxColors.text);
 
-  // 重叠命中：点击段落文字框 → 命中文字（文字单元选中，区域节点不选中）。
+  // 严格一对一（悬浮）：悬浮文字单元只显文字框（琥珀实线浮现），不连带父区域框。
   const line1Id = await unitIdByText(page, 'r2', 'Clicking a text unit');
   const line1Box = page.locator(`.page-text-box[data-text-unit-id="${line1Id}"]`);
+  await line1Box.hover();
+  await expect(line1Box).toHaveClass(/hot/);
+  await expect(page.locator('.page-region-box.hot')).toHaveCount(0);
+  const hotText = await line1Box.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      background: cs.backgroundColor,
+      borderStyle: cs.borderTopStyle,
+      borderColor: cs.borderTopColor,
+    };
+  });
+  expect(hotText.background).not.toBe('rgba(0, 0, 0, 0)');
+  expect(hotText.borderStyle).toBe('solid');
+  expect(hotText.borderColor).toContain('217, 119, 6');
+  await page.hover('#reader-title');
+  await expect(line1Box).not.toHaveClass(/hot/);
+
+  // 严格一对一（悬浮）：悬浮区域边框带只显区域框（蓝虚线浮现），不连带文字单元。
+  const regionBox = page.locator('.page-region-box[data-region-id="r2"]');
+  await regionBox.hover({ position: { x: 3, y: 3 } });
+  await expect(regionBox).toHaveClass(/hot/);
+  await expect(page.locator('.page-text-box.hot')).toHaveCount(0);
+  await expect(page.locator('.parse-text-unit.hot')).toHaveCount(0);
+  expect(await regionBox.evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe('dashed');
+  await page.hover('#reader-title');
+  await expect(regionBox).not.toHaveClass(/hot/);
+
+  // 重叠命中：点击段落文字框 → 命中文字（文字单元选中，区域节点不选中）。
   await line1Box.click();
   await expect(line1Box).toHaveClass(/active/);
   await expect(page.locator(`.parse-text-unit[data-text-unit-id="${line1Id}"]`)).toHaveClass(/active/);
@@ -275,7 +358,6 @@ test('原页双层框：命中文字优先，区域边框仍可定位区域整�
   await expect(page.locator('.page-region-box.active')).toHaveCount(0);
 
   // 区域边框带（文字框未覆盖的顶部条带）点击 → 区域整体选中。
-  const regionBox = page.locator('.page-region-box[data-region-id="r2"]');
   const size = await regionBox.evaluate((el) => ({
     width: el.offsetWidth,
     height: el.offsetHeight,
@@ -394,6 +476,92 @@ test('缩放后区域框（原始 bbox）与文字框（行 bbox）按当前缩�
   await expect(page.locator('.page-region-box[data-region-id="r0"]')).not.toHaveClass(/hot/);
 });
 
+test('选中态持久保留：鼠标移开不消失；点击原页空白或 Escape 清除', async ({ page }) => {
+  await openReader(page);
+
+  // 点击文字框选中：鼠标移开（悬浮他处）后选中框仍显现（不随悬浮消失）。
+  const line1Id = await unitIdByText(page, 'r2', 'Clicking a text unit');
+  const line1Box = page.locator(`.page-text-box[data-text-unit-id="${line1Id}"]`);
+  await line1Box.click();
+  await expect(line1Box).toHaveClass(/active/);
+  await page.hover('#reader-title');
+  await expect(line1Box).toHaveClass(/active/);
+  const activeBox = await line1Box.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      background: cs.backgroundColor,
+      borderStyle: cs.borderTopStyle,
+      borderColor: cs.borderTopColor,
+    };
+  });
+  expect(activeBox.background).not.toBe('rgba(0, 0, 0, 0)');
+  expect(activeBox.borderStyle).toBe('solid');
+  expect(activeBox.borderColor).toContain('180, 83, 9'); // 琥珀实线（#b45309，选中态强于悬浮态）
+
+  // 点击 #viewer 空白处（画布上无覆盖框的区域）：清除选中态。
+  await page.locator('#pdf-canvas').click({ position: { x: 10, y: 10 } });
+  await expect(line1Box).not.toHaveClass(/active/);
+  await expect(page.locator('.page-region-box.active, .page-text-box.active')).toHaveCount(0);
+  await expect(page.locator('#parse-content .active')).toHaveCount(0);
+
+  // Escape（正常阅读无弹层/工具条时）：清除选中态。
+  const regionBox = page.locator('.page-region-box[data-region-id="r1"]');
+  await regionBox.click({ position: { x: 3, y: 3 } });
+  await expect(regionBox).toHaveClass(/active/);
+  await page.keyboard.press('Escape');
+  await expect(regionBox).not.toHaveClass(/active/);
+  await expect(page.locator('.page-region-box.active, .page-text-box.active')).toHaveCount(0);
+  await expect(page.locator('#parse-content .active')).toHaveCount(0);
+});
+
+test('Escape 与既有弹层/选词工具条不冲突：弹层打开时不清除选中态', async ({ page }) => {
+  await openReader(page);
+
+  const line1Id = await unitIdByText(page, 'r2', 'Clicking a text unit');
+  const line1Box = page.locator(`.page-text-box[data-text-unit-id="${line1Id}"]`);
+  await line1Box.click();
+  await expect(line1Box).toHaveClass(/active/);
+
+  // 选词工具条打开（右侧选中文本后浮现）：Escape 先由工具条消费（关闭工具条），
+  // 选中态不被误清；工具条关闭后再次按 Escape 才清除选中态。
+  await page.evaluate(() => {
+    const unit = document.querySelector('.parse-region[data-region-id="r1"] .parse-text-unit .unit-text');
+    const range = document.createRange();
+    range.setStart(unit.firstChild, 0);
+    range.setEnd(unit.firstChild, 8);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new PointerEvent('pointerup'));
+  });
+  await expect(page.locator('#selection-toolbar')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#selection-toolbar')).toBeHidden();
+  await expect(line1Box).toHaveClass(/active/);
+  await page.keyboard.press('Escape');
+  await expect(line1Box).not.toHaveClass(/active/);
+
+  // 模态对话框打开：Escape 由对话框消费（对话框关闭），选中态不被误清。
+  // （应用内 dialog 位于隐藏的书库视图；此处以等价的模态对话框验证 <dialog open> 守卫。）
+  await line1Box.click();
+  await expect(line1Box).toHaveClass(/active/);
+  await page.evaluate(() => {
+    const dialog = document.createElement('dialog');
+    dialog.id = 'guard-dialog';
+    dialog.textContent = '守卫用模态弹层';
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  await expect(page.locator('#guard-dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#guard-dialog')).toBeHidden();
+  await expect(line1Box).toHaveClass(/active/);
+
+  // 弹层全部关闭：按 Escape 清除选中态。
+  await page.keyboard.press('Escape');
+  await expect(line1Box).not.toHaveClass(/active/);
+});
+
 test('缺失位置：无 bbox 文字单元不渲染框，悬浮静默，主动定位有提示', async ({ page }) => {
   await openReader(page);
 
@@ -437,10 +605,20 @@ test('翻页到旧版解析成果：块列表可读并提示可重新解析，�
   await expect(page.locator('.parse-legacy-hint')).toContainText('重新解析');
   await expect(page.locator('.parse-region')).toHaveCount(0);
   await expect(page.locator('.parse-block')).toHaveCount(3);
-  // 旧版单层块框联动保持（2 个带 bbox 的块）。
+  // 旧版单层块框联动保持（2 个带 bbox 的块）；块框默认透明无边框。
   await expect(page.locator('.page-block-box')).toHaveCount(2);
+  const blockBoxStyles = await page.locator('.page-block-box[data-block-id="b0"]').evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { background: cs.backgroundColor, borderTopStyle: cs.borderTopStyle };
+  });
+  expect(blockBoxStyles.background).toBe('rgba(0, 0, 0, 0)');
+  expect(blockBoxStyles.borderTopStyle).toBe('none');
   await page.locator('#parse-content .parse-block[data-block-id="b0"]').click();
   await expect(page.locator('.page-block-box[data-block-id="b0"]')).toHaveClass(/active/);
+
+  // 点击原页空白处清除选中态（与区域/文字框同一清除入口）。
+  await page.locator('#pdf-canvas').click({ position: { x: 10, y: 10 } });
+  await expect(page.locator('.page-block-box[data-block-id="b0"]')).not.toHaveClass(/active/);
 
   // 返回第 1 页：区域树恢复。
   await jumpToPage(page, 1);
