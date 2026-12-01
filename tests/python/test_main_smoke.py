@@ -66,8 +66,9 @@ def _build_stub_modules() -> dict[str, types.ModuleType]:
             self.images_scale = 1.0
 
     class PdfFormatOption:
-        def __init__(self, *, pipeline_options: PdfPipelineOptions) -> None:
+        def __init__(self, *, pipeline_options: PdfPipelineOptions, pipeline_cls=None) -> None:
             self.pipeline_options = pipeline_options
+            self.pipeline_cls = pipeline_cls
 
     class DocumentConverter:
         def __init__(self, *, format_options: dict) -> None:
@@ -94,6 +95,24 @@ def _build_stub_modules() -> dict[str, types.ModuleType]:
     converter_mod.DocumentConverter = DocumentConverter
     converter_mod.PdfFormatOption = PdfFormatOption
 
+    class LayoutPostprocessingModel:
+        pass
+
+    class StandardPdfPipeline:
+        pass
+
+    # Issue #35 布局扩展新增的两个 docling 导入（与上方同类：纯类型占位）。
+    models_mod = types.ModuleType("docling.models")
+    stages_mod = types.ModuleType("docling.models.stages")
+    layout_pkg_mod = types.ModuleType("docling.models.stages.layout")
+    layout_postprocess_mod = types.ModuleType(
+        "docling.models.stages.layout.layout_postprocessing_model"
+    )
+    layout_postprocess_mod.LayoutPostprocessingModel = LayoutPostprocessingModel
+    pipeline_pkg_mod = types.ModuleType("docling.pipeline")
+    standard_pipeline_mod = types.ModuleType("docling.pipeline.standard_pdf_pipeline")
+    standard_pipeline_mod.StandardPdfPipeline = StandardPdfPipeline
+
     docling_core_mod = types.ModuleType("docling_core")
     types_mod = types.ModuleType("docling_core.types")
     io_mod = types.ModuleType("docling_core.types.io")
@@ -112,6 +131,12 @@ def _build_stub_modules() -> dict[str, types.ModuleType]:
         "docling.datamodel.base_models": base_mod,
         "docling.datamodel.pipeline_options": pipeline_mod,
         "docling.document_converter": converter_mod,
+        "docling.models": models_mod,
+        "docling.models.stages": stages_mod,
+        "docling.models.stages.layout": layout_pkg_mod,
+        "docling.models.stages.layout.layout_postprocessing_model": layout_postprocess_mod,
+        "docling.pipeline": pipeline_pkg_mod,
+        "docling.pipeline.standard_pdf_pipeline": standard_pipeline_mod,
         "docling_core": docling_core_mod,
         "docling_core.types": types_mod,
         "docling_core.types.io": io_mod,

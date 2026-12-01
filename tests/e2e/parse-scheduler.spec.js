@@ -5,6 +5,7 @@ import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { startService, stopService } from '../helpers/service.js';
 import { startMockDocling } from '../helpers/mock-docling.js';
+import { waitPortReleased } from '../../scripts/lib/proc.mjs';
 
 const FIXTURE_A = path.resolve('tests/fixtures/sample-a.pdf');
 const FIXTURE_B = path.resolve('tests/fixtures/sample-b.pdf');
@@ -307,26 +308,41 @@ test('并发 2 跳页插队：任一槽释放即开始，排在阅读顺序之�
   }
 });
 
-test('并发上限钳制：非法值回落 1，更高配置生效', async ({ request }) => {
+test('并发上限钳制：非法值回落 1，更高配置生效', async ({ playwright }) => {
+  // 本用例在同一测试内多次杀树/重启服务。CI runner 高负载下曾出现紧随重启的
+  // 请求以 `Error: aborted` 失败（socket 在响应中被销毁，PR #38 CI run
+  // 46649665256）：旧 request 上下文可能持有指向已死服务的池化连接，且被杀
+  // 服务的端口/进程状态可能有残留。加固：每轮换新 request 上下文（不复用死连接），
+  // 重启前等待端口释放；均不改断言语义，健康路径上额外开销可忽略。
+  let req = await playwright.request.newContext();
   for (const concurrency of ['0', 'abc']) {
     await setup({ env: { READEVA_PARSE_CONCURRENCY: concurrency } });
-    const doc = await importFixtureA(request);
-    const progress = (await (await putReadingPosition(request, doc.id, 1)).json()).progress;
+    const doc = await importFixtureA(req);
+    const progress = (await (await putReadingPosition(req, doc.id, 1)).json()).progress;
     expect(progress.running).toBe(1);
     expect(progress.pages[0].status).toBe('running');
     expect(progress.pages[1].status).toBe('queued');
     await stopService(service);
+    await waitPortReleased(Number(service.port), '/api/health');
     await mock.close();
     service = undefined;
     mock = undefined;
+    await req.dispose();
+    req = await playwright.request.newContext();
   }
 
   // 更高配置生效：并发 3 → 三页同时 running。
   await setup({ env: { READEVA_PARSE_CONCURRENCY: '3' } });
-  const doc = await importFixtureA(request);
-  const progress = (await (await putReadingPosition(request, doc.id, 1)).json()).progress;
+  const doc = await importFixtureA(req);
+  const progress = (await (await putReadingPosition(req, doc.id, 1)).json()).progress;
   expect(progress.running).toBe(3);
   expect(progress.pages.slice(0, 3).every((p) => p.status === 'running')).toBe(true);
+  await stopService(service);
+  await waitPortReleased(Number(service.port), '/api/health');
+  await mock.close();
+  service = undefined;
+  mock = undefined;
+  await req.dispose();
 });
 
 test('扫全节流 READEVA_PARSE_SWEEP_DELAY_MS：固定间隔覆盖动态 pacing（开局填充后生效）', async ({

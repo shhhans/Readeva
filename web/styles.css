@@ -471,6 +471,8 @@ dialog h2 { font-size: 16px; margin: 0 0 14px; }
 }
 
 .parse-block:hover .block-translate-button,
+.parse-region:hover .block-translate-button,
+.parse-text-unit:hover .block-translate-button,
 .block-translate-button:hover,
 .block-translate-button:focus-visible {
   opacity: 1;
@@ -730,3 +732,219 @@ dialog input {
 #bundle-conflict-summary { margin: 0 0 8px; }
 #bundle-dialog .dialog-actions { margin-top: 14px; }
 #bundle-dialog .hint { margin: 0 0 4px; }
+
+/* ---------------- 区域树与双层定位（Issue #35） ---------------- */
+
+/* 原页覆盖层：区域框（Heron 原始预测，蓝）在下层；文字框（行级单元，琥珀）在上层
+   ——重叠处点击命中文字（验收 7）；区域框未被覆盖的部分/边框带仍可点击定位区域。 */
+.page-region-box {
+  position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 2px;
+  border: 1.5px dashed rgba(37, 99, 235, 0.55);
+  background: rgba(37, 99, 235, 0.05);
+  z-index: 1;
+}
+
+.page-region-box.hot {
+  background: rgba(37, 99, 235, 0.16);
+  border-color: rgba(37, 99, 235, 0.9);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.3);
+}
+
+.page-region-box.active {
+  background: rgba(37, 99, 235, 0.2);
+  border: 2px solid #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.35);
+}
+
+.page-text-box {
+  position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 2px;
+  border: 1px solid rgba(217, 119, 6, 0.55);
+  background: rgba(217, 119, 6, 0.06);
+  z-index: 2;
+}
+
+.page-text-box.hot {
+  background: rgba(217, 119, 6, 0.2);
+  border-color: rgba(217, 119, 6, 0.95);
+  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.35);
+}
+
+.page-text-box.active {
+  background: rgba(217, 119, 6, 0.28);
+  border: 2px solid #b45309;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.4);
+}
+
+/* 区域树：区域节点（简洁类别）→ 行级文字单元缩进一级；置信度等在详情。 */
+.parse-region {
+  margin: 0 0 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid rgba(37, 99, 235, 0.45);
+  border-radius: 6px;
+  padding: 6px 8px 6px 10px;
+  background: var(--surface);
+  position: relative;
+}
+
+.parse-region-furniture {
+  border-left-color: rgba(107, 114, 128, 0.5);
+}
+
+.region-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.region-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #2563eb;
+  letter-spacing: 0.02em;
+}
+
+.parse-region-furniture .region-label {
+  color: var(--muted);
+}
+
+.region-info-button {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.region-info-button:hover {
+  background: var(--accent-weak);
+  color: var(--accent);
+}
+
+.region-details {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+}
+
+.region-units {
+  margin-top: 4px;
+}
+
+/* 行级文字单元：保留原始行边界（每行一个单元，不合并段落）。 */
+.parse-text-unit {
+  margin: 2px 0 2px 14px;
+  padding: 2px 6px;
+  border-left: 2px solid rgba(217, 119, 6, 0.35);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+  cursor: pointer;
+  border-radius: 0 4px 4px 0;
+  position: relative;
+}
+
+.parse-text-unit .unit-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.region-no-units {
+  margin: 2px 0 2px 14px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* 双向联动高亮：区域/文字单元/旧版块共用 hot/active（选中对象强化高亮）。 */
+.parse-region.hot,
+.parse-text-unit.hot {
+  background: var(--accent-weak);
+  outline: 1px solid rgba(67, 83, 255, 0.45);
+  outline-offset: 1px;
+}
+
+.parse-region.active {
+  background: var(--accent-weak);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.parse-text-unit.active {
+  background: rgba(217, 119, 6, 0.16);
+  outline: 2px solid #b45309;
+  outline-offset: 1px;
+}
+
+/* furniture 层：默认折叠（验收 5），展开后可查看与定位。 */
+.parse-layer {
+  margin: 0 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.parse-furniture > .layer-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: none;
+  padding: 8px 10px;
+  font: inherit;
+  cursor: pointer;
+  color: var(--text);
+}
+
+.parse-furniture > .layer-toggle .layer-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.layer-count {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.layer-chevron {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.parse-unassigned {
+  border-left: 3px solid rgba(217, 119, 6, 0.5);
+  padding: 8px 10px;
+}
+
+.parse-unassigned > .layer-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #b45309;
+  margin-bottom: 4px;
+}
+
+.parse-unassigned .parse-text-unit {
+  margin-left: 2px;
+}
+
+/* 旧版解析成果提示（可读性保持 + 提示可重新解析）。 */
+.parse-legacy-hint {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: #fffbe6;
+  color: #8a6100;
+  font-size: 12px;
+}

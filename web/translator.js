@@ -115,9 +115,11 @@ export class Translator {
     // 翻译按钮点击不触发联动定位（page-linkage 在 #parse-content 上监听 click）。
     event.stopPropagation();
     event.preventDefault();
-    const block = button.closest('.parse-block');
-    if (!block?.dataset.blockId) return;
-    this.translateBlock(block.dataset.blockId).catch(() => {});
+    // Issue #35 区域树：按钮可位于区域节点/未归属文字单元（data-block-id）或旧版块上。
+    const host = button.closest('.parse-block, .parse-region, .parse-text-unit');
+    const blockId = host?.dataset?.blockId;
+    if (!blockId) return;
+    this.translateBlock(blockId).catch(() => {});
   }
 
   onBlocksChanged(event) {
@@ -287,7 +289,15 @@ export class Translator {
 
   getBlockEl(blockId) {
     if (!blockId) return null;
-    return this.blocksEl.querySelector(`.parse-block[data-block-id="${escapeSelector(blockId)}"]`);
+    if (!/^[A-Za-z0-9_-]+$/.test(String(blockId))) return null;
+    // 区域树模式下锚点可以是区域节点/未归属文字单元（均携带 data-block-id）；
+    // 同块多区域（列表）时取文档序首个锚点。
+    const sel = escapeSelector(blockId);
+    return this.blocksEl.querySelector(
+      `.parse-block[data-block-id="${sel}"], ` +
+        `.parse-region[data-block-id="${sel}"], ` +
+        `.parse-text-unit[data-block-id="${sel}"]`,
+    );
   }
 
   getTranslationEl(id) {
@@ -298,11 +308,13 @@ export class Translator {
     return this.getTranslationEl(id)?.dataset.translationState === 'done';
   }
 
-  /** 找到包含选文文本的内容块（归一化包含匹配；找不到返回 null）。 */
+  /** 找到包含选文文本的内容锚点（归一化包含匹配；找不到返回 null）。 */
   findBlockContaining(text) {
     const needle = normalizeSelectionText(text);
     if (!needle) return null;
-    for (const block of this.blocksEl.querySelectorAll('.parse-block')) {
+    for (const block of this.blocksEl.querySelectorAll(
+      '.parse-block, .parse-region[data-block-id], .parse-text-unit[data-block-id]',
+    )) {
       if (normalizeSelectionText(block.textContent).includes(needle)) return block;
     }
     return null;
@@ -346,14 +358,16 @@ export class Translator {
     this.blocksEl.append(el);
   }
 
-  /** 块源文本（用于块译文卡的原文预览）：取块内容文本，排除翻译按钮自身文案。 */
+  /** 块源文本（块译文卡的原文预览）：取锚点内容文本，排除按钮/详情/既有译文。 */
   blockSourceText(blockId) {
     const blockEl = this.getBlockEl(blockId);
     if (!blockEl) return null;
     const clone = blockEl.cloneNode(true);
-    clone.querySelectorAll('.block-translate-button, .block-translation').forEach((n) => {
-      n.remove();
-    });
+    clone
+      .querySelectorAll('.block-translate-button, .block-translation, .region-details, .region-head')
+      .forEach((n) => {
+        n.remove();
+      });
     const text = normalizeSelectionText(clone.textContent);
     return text || null;
   }

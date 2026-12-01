@@ -296,6 +296,7 @@ export async function applyBundleImport({ bundle, doc, parseStore, translationSt
       await parseStore.importResult(doc.id, page.page, {
         parseId: page.parseId,
         blocks: page.parse.blocks,
+        layout: page.parse.layout ?? null,
         meta: page.parse.meta ?? null,
         updatedAt: typeof page.parse.updatedAt === 'string' ? page.parse.updatedAt : undefined,
       });

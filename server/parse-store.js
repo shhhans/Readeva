@@ -237,7 +237,7 @@ export class ParseStore {
     fs.mkdirSync(this.docDir(docId), { recursive: true });
   }
 
-  async saveResult(docId, page, { parseId, blocks, meta }) {
+  async saveResult(docId, page, { parseId, blocks, meta, layout }) {
     this.ensureDocDir(docId);
     const record = {
       schemaVersion: PARSE_SCHEMA_VERSION,
@@ -246,6 +246,9 @@ export class ParseStore {
       status: 'succeeded',
       parseId,
       blocks,
+      // Issue #35 布局数据（Heron 原始区域 + 行级文字单元 + 区域归属）；
+      // 旧记录/旧解析服务无此字段（undefined → null），客户端回退旧版块列表。
+      layout: layout ?? null,
       meta,
       updatedAt: new Date().toISOString(),
     };
@@ -264,7 +267,7 @@ export class ParseStore {
    * 落盘（parseId 不重算——按 blocks 重算会因序列化差异漂移，导致译文绑定错位）。
    * 走与 saveResult 相同的原子写 + 状态索引更新路径。
    */
-  async importResult(docId, page, { parseId, blocks, meta, updatedAt }) {
+  async importResult(docId, page, { parseId, blocks, meta, layout, updatedAt }) {
     this.ensureDocDir(docId);
     const record = {
       schemaVersion: PARSE_SCHEMA_VERSION,
@@ -273,6 +276,8 @@ export class ParseStore {
       status: 'succeeded',
       parseId,
       blocks,
+      // 成果包随页解析携带布局数据（Issue #35）；旧包无此字段，导入后回退旧版展示。
+      layout: layout ?? null,
       meta: meta ?? null,
       updatedAt: updatedAt ?? new Date().toISOString(),
     };

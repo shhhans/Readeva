@@ -8,6 +8,8 @@ import { startMockDocling } from '../helpers/mock-docling.js';
 
 const FIXTURE_A = path.resolve('tests/fixtures/sample-a.pdf');
 const PAGE3_DOC = path.resolve('tests/fixtures/docling/page-3.json');
+// 第 4 页：带布局扩展的解析结果（Heron 原始区域 + 行级文字单元，Issue #35）。
+const LAYOUT_DOC = path.resolve('tests/fixtures/docling/layout-page.json');
 
 // 服务级用例按顺序串行：解析 → 校验 → 重启恢复 → 复用 → 失败重试。
 test.describe.configure({ mode: 'serial' });
@@ -17,7 +19,7 @@ let service;
 let docId;
 
 test.beforeAll(async () => {
-  mock = await startMockDocling({ byPage: { 3: PAGE3_DOC } });
+  mock = await startMockDocling({ byPage: { 3: PAGE3_DOC, 4: LAYOUT_DOC } });
   service = await startService({ env: { READEVA_DOCLING_URL: mock.base } });
 });
 
@@ -161,7 +163,7 @@ test('结果响应与落盘记录都不含解析服务地址（服务边界，�
   expect(JSON.stringify(await status.json())).not.toContain('serviceUrl');
 });
 
-test('解析结果已持久保存：重启服务后直接取回，不重新解析', async ({ request, browser }) => {
+test('解析结果已持久保存：重启服务后直接取回，不重新解析', async ({ request }) => {
   const before = await (
     await request.get(`${service.base}/api/documents/${docId}/pages/3/parse/result`)
   ).json();
@@ -184,7 +186,6 @@ test('解析结果已持久保存：重启服务后直接取回，不重新解�
   // 浏览器 API 视角：状态端点也直接返回成功。
   const status = await (await request.get(`${service.base}/api/documents/${docId}/pages/3/parse`)).json();
   expect(status.status).toBe('succeeded');
-  void browser;
 });
 
 test('已完成页重复请求解析 → 复用结果，不重新解析', async ({ request }) => {
@@ -250,4 +251,67 @@ test('参数校验：非法页码与未知文档', async ({ request }) => {
   expect(missingResult.status()).toBe(404);
   const missingFile = await request.get(`${service.base}/api/documents/${docId}/pages/9/parse`);
   expect(missingFile.status()).toBe(400);
+});
+
+test('布局数据随解析持久保存：原始区域/行级单元/归属齐备，parseId 不受影响（Issue #35）', async ({
+  request,
+}) => {
+  const start = await request.post(`${service.base}/api/documents/${docId}/pages/4/parse`);
+  expect(start.status()).toBe(202);
+  await waitForStatus(request, 4, 'succeeded');
+  const { parse } = await (
+    await request.get(`${service.base}/api/documents/${docId}/pages/4/parse/result`)
+  ).json();
+
+  // parseId 只由 blocks 决定：布局数据不改变解析身份（译文绑定/成果包兼容）。
+  expect(parse.parseId).toBe(crypto.createHash('sha256').update(JSON.stringify(parse.blocks)).digest('hex'));
+
+  const { regions, textUnits } = parse.layout;
+  // Heron 原始预测（bbox/类别/置信度）保留；顺序沿用阅读顺序，未引用区域垫后。
+  expect(regions).toHaveLength(7);
+  expect(regions.map((r) => r.id)).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6']);
+  expect(regions[0]).toMatchObject({
+    label: 'title',
+    confidence: 0.98,
+    layer: 'body',
+    blockIds: ['b0'],
+    pageNo: 4,
+  });
+  // 原始框未被后处理覆盖：区域 bbox 与块 prov bbox 不同。
+  const b0 = parse.blocks.find((b) => b.id === 'b0');
+  expect(regions[0].bbox).toMatchObject({ l: 50, t: 35, coordOrigin: 'TOPLEFT' });
+  expect(regions[0].bbox).not.toEqual(b0.bbox);
+  // furniture 分层（页脚）与无归属区域（低置信度被丢弃，仅保留原始预测）。
+  expect(regions[5]).toMatchObject({ label: 'page_footer', layer: 'furniture', blockIds: [] });
+  expect(regions[6]).toMatchObject({ label: 'text', confidence: 0.31, blockIds: [] });
+
+  // 行级文字单元：正文行 + 表格逐格 + 未归属垫后；各自 bbox 与区域归属。
+  expect(textUnits).toHaveLength(12);
+  const paraUnits = textUnits.filter((u) => u.regionId === 'r1');
+  expect(paraUnits).toHaveLength(2);
+  expect(paraUnits[0].text).toBe('The reader organizes extracted text into layout');
+  expect(paraUnits[0].bbox).toMatchObject({ coordOrigin: 'TOPLEFT', pageNo: 4 });
+  const tableUnits = textUnits.filter((u) => u.regionId === 'r3');
+  expect(tableUnits.map((u) => u.text)).toEqual(['Header A', 'Header B', 'Alpha', 'Beta']);
+  expect(tableUnits[0].bbox).toMatchObject({ coordOrigin: 'BOTTOMLEFT' });
+  expect(tableUnits[3].bbox).toBeNull(); // 无 bbox 单元仍保留（缺位置不阻断）
+  const unassigned = textUnits.filter((u) => u.regionId === null);
+  expect(unassigned).toHaveLength(1);
+  expect(unassigned[0].text).toContain('Stray text');
+  expect(textUnits[textUnits.length - 1].regionId).toBeNull();
+
+  // 落盘记录含布局数据（重启恢复的数据源）。
+  const disk = JSON.parse(
+    fs.readFileSync(path.join(service.dataDir, 'parses', docId, 'page-4.json'), 'utf8'),
+  );
+  expect(disk.layout.regions).toHaveLength(7);
+  expect(disk.layout.textUnits).toHaveLength(12);
+});
+
+test('旧版解析成果（无布局数据）继续可读：结果 layout 为 null', async ({ request }) => {
+  const { parse } = await (
+    await request.get(`${service.base}/api/documents/${docId}/pages/5/parse/result`)
+  ).json();
+  expect(parse.layout).toBeNull();
+  expect(parse.blocks.length).toBeGreaterThan(0);
 });

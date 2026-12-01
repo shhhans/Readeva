@@ -10,18 +10,26 @@ function validBboxNumbers(bbox) {
 }
 
 /**
- * 原页与内容块双向联动（Issue #4）。
+ * 定位对象（Issue #35 双层）：region（Heron 原始区域）/ text（行级文字单元）/
+ * block（旧版内容块）。kind + id 唯一确定一个可高亮/可定位对象。
+ */
+function parseEntry(kind, id) {
+  if (!id) return null;
+  return { kind, id };
+}
+
+/**
+ * 原页与解析内容双向联动（Issue #4 基础上扩展 Issue #35 双层定位）。
  *
- * - 原页覆盖层：按内容块 bbox（PDF 坐标）在 canvas 上叠加定位框，
- *   随 pdf-rendered 事件（翻页/缩放）按当前渲染缩放重算位置；
- * - 双向悬浮高亮：悬浮右侧内容块 ↔ 悬浮原页覆盖框互相高亮；
- * - 主动定位：点击右侧内容块 → 原页滚动定位到对应区域；
- *   点击覆盖框 → 右侧滚动定位到对应内容块；
- * - 位置不可用：内容照常展示；悬浮静默（无框可高亮即无操作）；
- *   主动定位失败给 toast 提示，不打断阅读。
+ * - 原页覆盖层：按 bbox（PDF 坐标）叠加两层定位框——**区域层**（Heron 原始区域框）
+ *   与**文字层**（行级文字单元框）；旧版解析成果回退单层内容块框；
+ * - 命中优先级：文字框叠在区域框上层，重叠处点击命中文字；区域框未被文字覆盖的
+ *   部分（含边框带）与右侧区域节点仍可定位区域整体；
+ * - 悬浮仅互相高亮（.hot）；点击才滚动另一侧至对应对象（.active 选中态独占，
+ *   选中对象强化高亮）；
+ * - 位置不可用：内容照常展示；悬浮静默；主动定位失败给 toast 提示，不打断阅读。
  *
- * 数据来源全部为 DOM（data-bbox / data-block-id）与渲染事件，组件间零耦合；
- * 对应文档侧约定见 docs/architecture.md「双向联动」。
+ * 数据来源全部为 DOM（data-bbox / data-*-id）与渲染事件，组件间零耦合。
  */
 export class PageLinkage {
   constructor({ viewer, canvas, overlay, panel, content, toast }) {
@@ -34,43 +42,88 @@ export class PageLinkage {
 
     // 最近一次渲染几何：{ page, zoom, pointWidth, pointHeight }（PDF 点尺寸）。
     this.geometry = null;
-    this.activeId = null; // 主动选中的内容块
-    this.hoverId = null; // 当前悬浮双向高亮的内容块
+    this.activeEntry = null; // 主动选中的定位对象
+    this.hoverEntry = null; // 当前悬浮双向高亮的定位对象
     this.toastTimer = 0;
 
     this.onPdfRendered = (event) => {
       this.geometry = { ...event.detail };
-      // 缩放/翻页重绘只重算位置，保留已选中的块（若其位置仍可用）。
+      // 缩放/翻页重绘只重算位置，保留已选中的对象（若其位置仍可用）。
       this.rebuildOverlay({ keepActive: true });
     };
 
     this.onBlocksChanged = () => {
       // 内容列表变化（清空或新结果）：选中态与提示随内容一起失效。
-      this.activeId = null;
-      this.hoverId = null;
+      this.activeEntry = null;
+      this.hoverEntry = null;
       this.hideToast();
       this.rebuildOverlay({ keepActive: false });
     };
 
     this.onContentOver = (event) => {
-      const block = event.target?.closest?.('.parse-block');
-      this.setHover(block?.dataset.blockId ?? null);
+      const target = event.target;
+      const unit = target?.closest?.('.parse-text-unit');
+      if (unit) {
+        this.setHover(parseEntry('text', unit.dataset.textUnitId));
+        return;
+      }
+      const region = target?.closest?.('.parse-region');
+      if (region) {
+        this.setHover(parseEntry('region', region.dataset.regionId));
+        return;
+      }
+      const block = target?.closest?.('.parse-block');
+      this.setHover(parseEntry('block', block?.dataset.blockId));
     };
     this.onContentLeave = () => this.setHover(null);
 
     this.onOverlayOver = (event) => {
-      const box = event.target?.closest?.('.page-block-box');
-      this.setHover(box?.dataset.blockId ?? null);
+      const target = event.target;
+      // 命中优先级：文字框在上层；区域框/旧版块框在下层。
+      const textBox = target?.closest?.('.page-text-box');
+      if (textBox) {
+        this.setHover(parseEntry('text', textBox.dataset.textUnitId));
+        return;
+      }
+      const regionBox = target?.closest?.('.page-region-box');
+      if (regionBox) {
+        this.setHover(parseEntry('region', regionBox.dataset.regionId));
+        return;
+      }
+      const blockBox = target?.closest?.('.page-block-box');
+      this.setHover(parseEntry('block', blockBox?.dataset.blockId));
     };
     this.onOverlayLeave = () => this.setHover(null);
 
     this.onContentClick = (event) => {
-      const block = event.target?.closest?.('.parse-block');
-      if (block) this.locateOnPage(block);
+      const target = event.target;
+      const unit = target?.closest?.('.parse-text-unit');
+      if (unit) {
+        this.locateOnPage(parseEntry('text', unit.dataset.textUnitId), '该文字单元');
+        return;
+      }
+      const region = target?.closest?.('.parse-region');
+      if (region) {
+        this.locateOnPage(parseEntry('region', region.dataset.regionId), '该区域');
+        return;
+      }
+      const block = target?.closest?.('.parse-block');
+      if (block) this.locateOnPage(parseEntry('block', block.dataset.blockId), '该内容块');
     };
     this.onOverlayClick = (event) => {
-      const box = event.target?.closest?.('.page-block-box');
-      if (box) this.locateOnPanel(box);
+      const target = event.target;
+      const textBox = target?.closest?.('.page-text-box');
+      if (textBox) {
+        this.locateOnPanel(parseEntry('text', textBox.dataset.textUnitId));
+        return;
+      }
+      const regionBox = target?.closest?.('.page-region-box');
+      if (regionBox) {
+        this.locateOnPanel(parseEntry('region', regionBox.dataset.regionId));
+        return;
+      }
+      const blockBox = target?.closest?.('.page-block-box');
+      if (blockBox) this.locateOnPanel(parseEntry('block', blockBox.dataset.blockId));
     };
   }
 
@@ -88,16 +141,7 @@ export class PageLinkage {
 
   /* ---------------- 覆盖层 ---------------- */
 
-  /** 内容块列表中所有带 bbox 的块（用于覆盖层重建）。 */
-  positionedBlocks() {
-    return [...this.content.querySelectorAll('.parse-block[data-bbox]')];
-  }
-
-  /**
-   * bbox（PDF 坐标）→ canvas 渲染坐标（CSS 像素）。
-   * 以 canvas 实际显示尺寸 / 页面点尺寸为换算系数，天然跟随缩放与取整；
-   * 无效（坐标非法、零尺寸、完全出页）返回 null。
-   */
+  /** bbox（PDF 坐标）→ canvas 渲染坐标（CSS 像素）；无效返回 null。 */
   bboxToRect(bbox, cssWidth, cssHeight) {
     if (!validBboxNumbers(bbox)) return null;
     const { pointWidth, pointHeight } = this.geometry ?? {};
@@ -127,72 +171,121 @@ export class PageLinkage {
     return { left, top, width, height };
   }
 
+  /**
+   * 重建覆盖框：先区域层（Heron 原始框）后文字层（行级单元框），各层按面积
+   * 从大到小追加（小框在后 → 同层内小框置于上层，重叠时命中更小对象）。
+   * 旧版解析成果（无区域树）回退单层内容块框。
+   */
   rebuildOverlay({ keepActive = false } = {}) {
     this.overlay.replaceChildren();
     if (!this.geometry) return;
     const cssWidth = this.canvas.clientWidth;
     const cssHeight = this.canvas.clientHeight;
-    for (const block of this.positionedBlocks()) {
-      let bbox;
-      try {
-        bbox = JSON.parse(block.dataset.bbox);
-      } catch {
-        continue; // 位置数据损坏按无位置处理（静默）
+
+    const appendBoxes = (selector, idAttr, className, idKey) => {
+      const rects = [];
+      for (const el of this.content.querySelectorAll(selector)) {
+        let bbox;
+        try {
+          bbox = JSON.parse(el.dataset.bbox);
+        } catch {
+          continue; // 位置数据损坏按无位置处理（静默）
+        }
+        const rect = this.bboxToRect(bbox, cssWidth, cssHeight);
+        if (!rect) continue;
+        rects.push({ id: el.dataset[idAttr], rect });
       }
-      const rect = this.bboxToRect(bbox, cssWidth, cssHeight);
-      if (!rect) continue;
-      const box = document.createElement('div');
-      box.className = 'page-block-box';
-      box.dataset.blockId = block.dataset.blockId ?? '';
-      box.style.left = `${rect.left}px`;
-      box.style.top = `${rect.top}px`;
-      box.style.width = `${rect.width}px`;
-      box.style.height = `${rect.height}px`;
-      this.overlay.append(box);
-    }
-    if (keepActive && this.activeId) {
-      this.applyActiveClass(this.activeId);
+      rects.sort((a, b) => b.rect.width * b.rect.height - a.rect.width * a.rect.height);
+      for (const { id, rect } of rects) {
+        const box = document.createElement('div');
+        box.className = className;
+        box.dataset[idKey] = id ?? '';
+        box.style.left = `${rect.left}px`;
+        box.style.top = `${rect.top}px`;
+        box.style.width = `${rect.width}px`;
+        box.style.height = `${rect.height}px`;
+        this.overlay.append(box);
+      }
+    };
+
+    // 区域层：Heron 原始区域框（蓝）；文字层：行级文字单元框（琥珀，更上层）。
+    appendBoxes('.parse-region[data-bbox]', 'regionId', 'page-region-box', 'regionId');
+    appendBoxes('.parse-text-unit[data-bbox]', 'textUnitId', 'page-text-box', 'textUnitId');
+    // 旧版内容块框（区域树不存在时提供联动）。
+    appendBoxes('.parse-block[data-bbox]', 'blockId', 'page-block-box', 'blockId');
+
+    if (keepActive && this.activeEntry) {
+      this.applyActiveClass(this.activeEntry);
     }
   }
 
   /* ---------------- 高亮 ---------------- */
 
-  queryBlock(id) {
-    return this.content.querySelector(`.parse-block[data-block-id="${escapeSelector(id)}"]`);
+  boxSelector(entry) {
+    switch (entry?.kind) {
+      case 'text':
+        return `.page-text-box[data-text-unit-id="${escapeSelector(entry.id)}"]`;
+      case 'region':
+        return `.page-region-box[data-region-id="${escapeSelector(entry.id)}"]`;
+      case 'block':
+        return `.page-block-box[data-block-id="${escapeSelector(entry.id)}"]`;
+      default:
+        return null;
+    }
   }
 
-  queryBox(id) {
-    return this.overlay.querySelector(`.page-block-box[data-block-id="${escapeSelector(id)}"]`);
+  panelSelector(entry) {
+    switch (entry?.kind) {
+      case 'text':
+        return `.parse-text-unit[data-text-unit-id="${escapeSelector(entry.id)}"]`;
+      case 'region':
+        return `.parse-region[data-region-id="${escapeSelector(entry.id)}"]`;
+      case 'block':
+        return `.parse-block[data-block-id="${escapeSelector(entry.id)}"]`;
+      default:
+        return null;
+    }
   }
 
-  setHot(id, on) {
-    const box = this.queryBox(id);
+  queryBox(entry) {
+    const selector = this.boxSelector(entry);
+    return selector ? this.overlay.querySelector(selector) : null;
+  }
+
+  queryPanelNode(entry) {
+    const selector = this.panelSelector(entry);
+    return selector ? this.content.querySelector(selector) : null;
+  }
+
+  setHot(entry, on) {
+    const box = this.queryBox(entry);
     if (!box) return; // 无覆盖框（无可用位置）：悬浮静默，两侧都不高亮
     box.classList.toggle('hot', on);
-    this.queryBlock(id)?.classList.toggle('hot', on);
+    this.queryPanelNode(entry)?.classList.toggle('hot', on);
   }
 
-  /** 悬浮高亮（双向）：无对应位置时静默，不做任何事。 */
-  setHover(id) {
-    if (this.hoverId === id) return;
-    if (this.hoverId) this.setHot(this.hoverId, false);
-    this.hoverId = id;
-    if (id) this.setHot(id, true);
+  /** 悬浮高亮（双向）：无对应位置时静默，不做任何事；不滚动（验收 8）。 */
+  setHover(entry) {
+    const next = entry ?? null;
+    if (this.hoverEntry?.kind === next?.kind && this.hoverEntry?.id === next?.id) return;
+    if (this.hoverEntry) this.setHot(this.hoverEntry, false);
+    this.hoverEntry = next;
+    if (next) this.setHot(next, true);
   }
 
-  applyActiveClass(id) {
-    if (!id) return;
-    this.queryBlock(id)?.classList.add('active');
-    this.queryBox(id)?.classList.add('active');
+  applyActiveClass(entry) {
+    if (!entry) return;
+    this.queryPanelNode(entry)?.classList.add('active');
+    this.queryBox(entry)?.classList.add('active');
   }
 
-  setActive(id) {
-    if (this.activeId) {
-      this.queryBlock(this.activeId)?.classList.remove('active');
-      this.queryBox(this.activeId)?.classList.remove('active');
+  setActive(entry) {
+    if (this.activeEntry) {
+      this.queryPanelNode(this.activeEntry)?.classList.remove('active');
+      this.queryBox(this.activeEntry)?.classList.remove('active');
     }
-    this.activeId = id;
-    this.applyActiveClass(id);
+    this.activeEntry = entry ?? null;
+    this.applyActiveClass(this.activeEntry);
   }
 
   /* ---------------- 主动定位 ---------------- */
@@ -213,25 +306,25 @@ export class PageLinkage {
     container.scrollLeft = Math.max(0, targetLeft);
   }
 
-  /** 点击右侧内容块：定位原页对应区域；无可用位置时提示（不打断阅读）。 */
-  locateOnPage(block) {
-    const id = block.dataset.blockId;
-    const box = this.queryBox(id);
+  /** 点击右侧对象：定位原页对应区域；无可用位置时提示（不打断阅读）。 */
+  locateOnPage(entry, label) {
+    if (!entry) return;
+    const box = this.queryBox(entry);
     if (!box) {
-      this.showToast('该内容块没有可用位置，无法在原页上定位。');
+      this.showToast(`${label ?? '该对象'}没有可用位置，无法在原页上定位。`);
       return;
     }
-    this.setActive(id);
+    this.setActive(entry);
     this.scrollToCenter(this.viewer, box);
   }
 
-  /** 点击原页覆盖框：定位右侧对应内容块。 */
-  locateOnPanel(box) {
-    const id = box.dataset.blockId;
-    const block = this.queryBlock(id);
-    if (!block) return; // 内容尚未就绪：静默
-    this.setActive(id);
-    this.scrollToCenter(this.content, block);
+  /** 点击原页覆盖框：定位右侧对应对象。 */
+  locateOnPanel(entry) {
+    if (!entry) return;
+    const node = this.queryPanelNode(entry);
+    if (!node) return; // 内容尚未就绪：静默
+    this.setActive(entry);
+    this.scrollToCenter(this.content, node);
   }
 
   /* ---------------- 提示 ---------------- */

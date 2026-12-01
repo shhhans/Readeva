@@ -64,8 +64,160 @@ const PARAGRAPH_LABELS = new Set([
   'section_header_content',
 ]);
 
-// 页眉页脚是版面装饰，不属于阅读顺序中的正文内容。
+// 页眉页脚是版面装饰（Issue #35 区域树中的 furniture 层，含页码）。
 const SKIP_LABELS = new Set(['page_header', 'page_footer', 'page_number']);
+// Issue #35 区域分层：这些 Heron 类别属于 furniture 层（默认折叠展示）。
+const FURNITURE_REGION_LABELS = new Set(['page_header', 'page_footer', 'page_number']);
+
+/** docling bbox（l/t/r/b + coord_origin）→ 布局数据统一 bbox（coordOrigin 显式携带）。 */
+function layoutBbox(bbox, pageNo) {
+  if (!bbox || typeof bbox !== 'object') return null;
+  const { l, t, r, b } = bbox;
+  if (![l, t, r, b].every((v) => typeof v === 'number' && Number.isFinite(v))) return null;
+  return { l, t, r, b, coordOrigin: bbox.coord_origin ?? null, pageNo };
+}
+
+/**
+ * Issue #35 布局数据（readeva_layout → 页记录 layout 字段）：
+ *
+ * - `regions`：Heron 版面模型的**原始预测**（bbox/类别/置信度），后处理不覆盖；
+ *   顺序沿用 Docling 阅读顺序（按 itemClusters 首现排序），未归属区域垫后；
+ *   furniture 类别单独分层。每个区域通过 blockIds 关联其派生的内容块。
+ * - `textUnits`：提取阶段行级文字单元（含自身 bbox 与区域归属 regionId）。正文
+ *   区域来自版面后处理的格子归属；表格区域来自表格结构模型的 table_cells
+ *   （逐格展示，保留行列与 bbox）。未归属文字 regionId 为 null，排在最后。
+ *
+ * parseId 只由 blocks 决定（保持译文绑定与成果包兼容）；旧解析记录无 layout
+ * 字段，客户端以旧版块列表呈现并提示可重新解析。
+ */
+function buildLayout(raw, { pageNo, refToBlockIndex, tableCellsByRef }) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawRegions = Array.isArray(raw.regions) ? raw.regions : [];
+  const cells = Array.isArray(raw.cells) ? raw.cells : [];
+  const itemClusters = Array.isArray(raw.itemClusters) ? raw.itemClusters : [];
+
+  // ref → 块 id；clusterId → 首个条目 ref（未归属单元反查归属块用）。
+  const blockIdByRef = new Map();
+  for (const [ref, index] of refToBlockIndex) {
+    if (typeof ref === 'string' && !blockIdByRef.has(ref)) blockIdByRef.set(ref, `b${index}`);
+  }
+  const refByClusterId = new Map();
+  for (const entry of itemClusters) {
+    if (entry && typeof entry.ref === 'string' && !refByClusterId.has(entry.clusterId)) {
+      refByClusterId.set(entry.clusterId, entry.ref);
+    }
+  }
+
+  // 区域节点（原始预测），顺序 = 阅读顺序（itemClusters 首现）→ 未引用区域垫后。
+  const regionByClusterId = new Map();
+  const regions = [];
+  for (const rawRegion of rawRegions) {
+    if (!rawRegion || !Number.isInteger(rawRegion.clusterId)) continue;
+    const region = {
+      id: `r${rawRegion.clusterId}`,
+      clusterId: rawRegion.clusterId,
+      label: typeof rawRegion.label === 'string' ? rawRegion.label : '',
+      confidence: typeof rawRegion.confidence === 'number' ? rawRegion.confidence : null,
+      bbox: layoutBbox(rawRegion.bbox, pageNo),
+      pageNo,
+      layer: FURNITURE_REGION_LABELS.has(rawRegion.label) ? 'furniture' : 'body',
+      blockIds: [],
+    };
+    regionByClusterId.set(region.clusterId, region);
+    regions.push(region);
+  }
+  const orderedClusterIds = [];
+  const blockIdsByClusterId = new Map();
+  for (const entry of itemClusters) {
+    const clusterId = entry?.clusterId;
+    const region = regionByClusterId.get(clusterId);
+    if (!region) continue;
+    if (!orderedClusterIds.includes(clusterId)) orderedClusterIds.push(clusterId);
+    const blockId = blockIdByRef.get(entry.ref);
+    if (blockId) {
+      const set = blockIdsByClusterId.get(clusterId) ?? new Set();
+      set.add(blockId);
+      blockIdsByClusterId.set(clusterId, set);
+    }
+  }
+  const orderedRegions = [
+    ...orderedClusterIds.map((clusterId) => regionByClusterId.get(clusterId)),
+    ...regions.filter((region) => !orderedClusterIds.includes(region.clusterId)),
+  ];
+  for (const region of orderedRegions) {
+    region.blockIds = [...(blockIdsByClusterId.get(region.clusterId) ?? [])];
+  }
+
+  // 表格区域的行级文字单元来自表格结构模型的 table_cells（带行列与 bbox）；
+  // 这些 cluster 不再重复使用版面格子归属（避免同一文字出现两份单元）。
+  const tableUnitsByClusterId = new Map();
+  for (const [ref, tableCells] of tableCellsByRef) {
+    const clusterId = itemClusters.find((entry) => entry?.ref === ref)?.clusterId;
+    if (!regionByClusterId.has(clusterId)) continue;
+    const list = tableUnitsByClusterId.get(clusterId) ?? [];
+    for (const cell of tableCells) list.push({ ...cell, ref });
+    tableUnitsByClusterId.set(clusterId, list);
+  }
+
+  let unitCounter = 0;
+  const makeUnit = ({ text, bbox, regionId = null, blockId = null }) => ({
+    id: `t${unitCounter++}`,
+    text: typeof text === 'string' ? text : '',
+    bbox: bbox ?? null,
+    pageNo,
+    regionId,
+    blockId,
+  });
+
+  const unitsByRegionId = new Map();
+  for (const region of orderedRegions) {
+    const list = [];
+    // 表格区域：先用 table_cells（按表格顺序）作为行级文字单元。
+    for (const tableCell of tableUnitsByClusterId.get(region.clusterId) ?? []) {
+      list.push(
+        makeUnit({
+          text: tableCell.text,
+          bbox: tableCell.bbox,
+          regionId: region.id,
+          blockId: blockIdByRef.get(tableCell.ref) ?? null,
+        }),
+      );
+    }
+    unitsByRegionId.set(region.id, list);
+  }
+  const unassigned = [];
+  for (const cell of cells) {
+    if (!cell || typeof cell.text !== 'string' || !cell.text.trim()) continue;
+    const region = regionByClusterId.get(cell.primaryClusterId);
+    if (region) {
+      if (tableUnitsByClusterId.has(region.clusterId)) continue; // 表格区域用 table_cells
+      const unit = makeUnit({
+        text: cell.text,
+        bbox: layoutBbox(cell.bbox, pageNo),
+        regionId: region.id,
+        blockId: region.blockIds[0] ?? null,
+      });
+      unitsByRegionId.get(region.id).push(unit);
+    } else {
+      // 未归属文字：无原始区域可挂（如版面后处理创建的孤儿单元），排在最后。
+      const ref = refByClusterId.get(cell.primaryClusterId);
+      unassigned.push(
+        makeUnit({
+          text: cell.text,
+          bbox: layoutBbox(cell.bbox, pageNo),
+          regionId: null,
+          blockId: ref ? (blockIdByRef.get(ref) ?? null) : null,
+        }),
+      );
+    }
+  }
+  const textUnits = [
+    ...orderedRegions.flatMap((region) => unitsByRegionId.get(region.id) ?? []),
+    ...unassigned,
+  ];
+  if (regions.length === 0 && textUnits.length === 0) return null;
+  return { regions: orderedRegions, textUnits };
+}
 
 function normalizeBbox(prov, fallbackPageNo) {
   const first = Array.isArray(prov) ? prov[0] : undefined;
@@ -174,20 +326,63 @@ export function normalizeDoclingDocument(doc, { pageNo }) {
   };
 
   const blocks = [];
+  // Issue #35 布局构建辅助：条目 ref → 块下标（块 id 在收尾按序号生成）；
+  // 表格条目的底层单元格（text/bbox/行列）按 ref 收集，供表格区域行级展示。
+  const refToBlockIndex = new Map();
+  const tableCellsByRef = new Map();
+  const recordRef = (ref, blockIndex) => {
+    if (typeof ref !== 'string' || !Number.isInteger(blockIndex)) return;
+    // 同一 ref 只映射首个块（重复条目不重复归属）。
+    if (!refToBlockIndex.has(ref)) refToBlockIndex.set(ref, blockIndex);
+  };
+  const recordTableCells = (ref, item) => {
+    if (typeof ref !== 'string') return;
+    const data = item?.data ?? {};
+    const cells = Array.isArray(data.table_cells) ? data.table_cells : [];
+    const list = [];
+    for (const cell of cells) {
+      const text = typeof cell?.text === 'string' ? cell.text : '';
+      if (!text.trim()) continue;
+      const bbox = cell?.bbox ?? null;
+      list.push({
+        text,
+        bbox:
+          bbox && [bbox.l, bbox.t, bbox.r, bbox.b].every((v) => typeof v === 'number' && Number.isFinite(v))
+            ? {
+                l: bbox.l,
+                t: bbox.t,
+                r: bbox.r,
+                b: bbox.b,
+                coordOrigin: bbox.coord_origin ?? null,
+                pageNo,
+              }
+            : null,
+        row: Number.isInteger(cell?.start_row_offset_idx) ? cell.start_row_offset_idx : null,
+        col: Number.isInteger(cell?.start_col_offset_idx) ? cell.start_col_offset_idx : null,
+      });
+    }
+    if (list.length > 0) tableCellsByRef.set(ref, list);
+  };
+
   // 相邻 list_item 合并为一个列表块（Docling 列表有时通过 list 组、有时平铺）。
   let pendingList = null;
   const flushList = () => {
     if (pendingList) {
-      blocks.push(pendingList);
+      // 列表块落序号（其未来下标就是当前 blocks.length），关联条目 ref 后
+      // 以干净对象入 blocks（refIds 等辅助字段不入盘，保证 parseId 稳定）。
+      const { refIds, ...listBlock } = pendingList;
+      for (const ref of refIds) recordRef(ref, blocks.length);
+      blocks.push(listBlock);
       pendingList = null;
     }
   };
-  const pushListItem = (item) => {
+  const pushListItem = (item, ref) => {
     const ordered = item.enumerated === true;
     if (!pendingList || pendingList.ordered !== ordered) {
       flushList();
-      pendingList = { kind: 'list', ordered, items: [], bbox: null };
+      pendingList = { kind: 'list', ordered, items: [], bbox: null, refIds: [] };
     }
+    if (typeof ref === 'string') pendingList.refIds.push(ref);
     // 列表块的位置取首个有位置信息的列表项。
     if (!pendingList.bbox) pendingList.bbox = normalizeBbox(item.prov, pageNo);
     pendingList.items.push(typeof item.text === 'string' ? item.text : '');
@@ -195,13 +390,14 @@ export function normalizeDoclingDocument(doc, { pageNo }) {
 
   const walkChildren = (children, pageNo_) => {
     for (const child of children ?? []) {
-      const item = byRef(child?.$ref) ?? child;
+      const ref = typeof child?.$ref === 'string' ? child.$ref : null;
+      const item = byRef(ref) ?? child;
       if (!item || typeof item !== 'object') continue;
       if (item.content_layer === 'furniture') continue;
       const label = item.label;
       if (SKIP_LABELS.has(label)) continue;
       if (label === 'list_item') {
-        pushListItem(item);
+        pushListItem(item, ref);
         continue;
       }
       if (label === 'list' || label === 'section' || label === 'group') {
@@ -215,7 +411,15 @@ export function normalizeDoclingDocument(doc, { pageNo }) {
       else if (label === 'picture') block = normalizeImage(item, pageNo_);
       else if (PARAGRAPH_LABELS.has(label) || typeof item.text === 'string') {
         block = toTextBlock(item, pageNo_);
-      } else continue;
+      } else {
+        // 无对应内容块的条目（如目录表 document_index）：块行为保持既有契约不变，
+        // 但仍收集其底层单元格供区域树的行级展示。
+        if (label === 'document_index') recordTableCells(ref, item);
+        continue;
+      }
+      // 块与条目 ref 关联（区域归属用）；flushList 已先执行，下标即即将入块的序号。
+      recordRef(ref, blocks.length);
+      if (label === 'table') recordTableCells(ref, item);
       blocks.push(block);
     }
   };
@@ -243,7 +447,15 @@ export function normalizeDoclingDocument(doc, { pageNo }) {
   flushList();
 
   const blocksWithIds = blocks.map((block, index) => makeBlock(index, block));
-  return { blocks: blocksWithIds, parseId: computeParseId(blocksWithIds) };
+  // Issue #35 布局数据：Heron 原始区域 + 行级文字单元 + 区域归属。
+  // 无 readeva_layout（旧解析服务/远端 docling-serve）返回 null，客户端回退旧版块列表。
+  let layout = null;
+  try {
+    layout = buildLayout(doc.readeva_layout, { pageNo, refToBlockIndex, tableCellsByRef });
+  } catch {
+    layout = null; // 布局数据损坏不阻断解析成果（块列表照常可用）。
+  }
+  return { blocks: blocksWithIds, parseId: computeParseId(blocksWithIds), layout };
 }
 
 /* ---------------- 服务适配客户端 ---------------- */
@@ -347,8 +559,8 @@ export class DoclingAdapter {
     if (!jsonContent) {
       throw new DoclingServiceError('docling result missing json_content');
     }
-    const { blocks, parseId } = normalizeDoclingDocument(jsonContent, { pageNo });
-    return { blocks, parseId, errors };
+    const { blocks, parseId, layout } = normalizeDoclingDocument(jsonContent, { pageNo });
+    return { blocks, parseId, layout, errors };
   }
 }
 
