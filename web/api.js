@@ -70,11 +70,9 @@ export const pdfjsAssetUrl = (relative) => `${getServiceBase()}/vendor/pdfjs/${r
 
 export const fetchParseService = () => request('/api/parse/service');
 
-export const fetchParseStatus = (id, page) =>
-  request(`/api/documents/${id}/pages/${page}/parse`);
+export const fetchParseStatus = (id, page) => request(`/api/documents/${id}/pages/${page}/parse`);
 
-export const fetchParseResult = (id, page) =>
-  request(`/api/documents/${id}/pages/${page}/parse/result`);
+export const fetchParseResult = (id, page) => request(`/api/documents/${id}/pages/${page}/parse/result`);
 
 export const requestPageParse = (id, page) =>
   request(`/api/documents/${id}/pages/${page}/parse`, { method: 'POST' });
@@ -117,8 +115,7 @@ export async function fetchDictionaryLookup(word) {
 export const fetchTranslateService = () => request('/api/translate/service');
 
 /** 当前页解析绑定的全部译文（重开恢复/复用的数据源）。 */
-export const fetchPageTranslations = (id, page) =>
-  request(`/api/documents/${id}/pages/${page}/translations`);
+export const fetchPageTranslations = (id, page) => request(`/api/documents/${id}/pages/${page}/translations`);
 
 /**
  * 翻译请求（用户主动触发）：source 为 { kind:'block', blockId } 或

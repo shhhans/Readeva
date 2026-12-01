@@ -86,9 +86,7 @@ export function startMockDocling({
       const pageMatch = /page-(\d+)\.pdf$/.exec(upload.filename ?? '');
       const page = pageMatch ? Number(pageMatch[1]) : null;
       const failMessage = pageFailures[String(page)];
-      const outcome = failMessage
-        ? { mode: 'failure', message: failMessage }
-        : nextOutcome();
+      const outcome = failMessage ? { mode: 'failure', message: failMessage } : nextOutcome();
       const task = {
         id: `mock-task-${++taskCounter}`,
         polls: 0,
@@ -98,7 +96,9 @@ export function startMockDocling({
       };
       tasks.set(task.id, task);
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ task_id: task.id, task_status: 'started', task_position: 0, task_meta: null }));
+      res.end(
+        JSON.stringify({ task_id: task.id, task_status: 'started', task_position: 0, task_meta: null }),
+      );
       return;
     }
 
@@ -148,8 +148,7 @@ export function startMockDocling({
         );
         return;
       }
-      const jsonContent =
-        task.document ?? (pageSpecific(task.page) ?? loadDocument(defaultDocument));
+      const jsonContent = task.document ?? pageSpecific(task.page) ?? loadDocument(defaultDocument);
       res.end(
         JSON.stringify({
           document: { md_content: '', json_content: jsonContent },

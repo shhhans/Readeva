@@ -99,10 +99,9 @@ export function validateBundle(bundle) {
     throw new BundleError('成果包缺少格式版本（formatVersion）');
   }
   if (version !== BUNDLE_FORMAT_VERSION) {
-    throw new BundleError(
-      `成果包格式版本不受支持（${version}，当前支持 ${BUNDLE_FORMAT_VERSION}）`,
-      { code: 'unsupported-version' },
-    );
+    throw new BundleError(`成果包格式版本不受支持（${version}，当前支持 ${BUNDLE_FORMAT_VERSION}）`, {
+      code: 'unsupported-version',
+    });
   }
   if (bundle.exportedAt !== undefined && typeof bundle.exportedAt !== 'string') {
     throw new BundleError('成果包 exportedAt 非法');
@@ -236,18 +235,16 @@ export function validateBundle(bundle) {
 export function inspectBundle({ bundle, doc, parseStore }) {
   const validated = validateBundle(bundle);
   if (doc.id !== validated.document.sha256) {
-    throw new BundleError(
-      '成果包与当前文档内容身份不匹配（PDF 内容不同），未写入任何成果',
-      { status: 409, code: 'identity-mismatch' },
-    );
+    throw new BundleError('成果包与当前文档内容身份不匹配（PDF 内容不同），未写入任何成果', {
+      status: 409,
+      code: 'identity-mismatch',
+    });
   }
   const conflictPages = [];
   const missingPages = [];
   for (const page of validated.pages) {
     if (page.page > doc.pageCount) {
-      throw new BundleError(
-        `成果包页码超出当前文档页数（page ${page.page} > ${doc.pageCount}）`,
-      );
+      throw new BundleError(`成果包页码超出当前文档页数（page ${page.page} > ${doc.pageCount}）`);
     }
     const local = parseStore.getStatus(doc.id, page.page);
     if (local?.status === 'succeeded') conflictPages.push(page.page);
@@ -272,14 +269,7 @@ export function inspectBundle({ bundle, doc, parseStore }) {
  * 页写入顺序：解析记录（原子写）→ 译文（同一 parseId 文件的既有串行链）——与
  * 运行时的解析/翻译保存并发安全（链内串行，不丢条目）。
  */
-export async function applyBundleImport({
-  bundle,
-  doc,
-  parseStore,
-  translationStore,
-  library,
-  mode,
-}) {
+export async function applyBundleImport({ bundle, doc, parseStore, translationStore, library, mode }) {
   if (mode !== 'overwrite' && mode !== 'missing') {
     throw new BundleError('导入模式非法（overwrite = 覆盖已有页面，missing = 仅导入缺失页面）');
   }

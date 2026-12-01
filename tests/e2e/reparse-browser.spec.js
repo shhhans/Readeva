@@ -97,9 +97,7 @@ test('重新解析成功：状态可见 → 新内容替换 → 旧译文卡片�
   await openReader(page, docId);
   // 旧内容与「已有译文」卡片就位。
   await expect(page.locator('.parse-entry-text')).toContainText('第 1 页解析完成');
-  const oldCard = page.locator(
-    '.block-translation[data-block-id="b1"][data-translation-state="done"]',
-  );
+  const oldCard = page.locator('.block-translation[data-block-id="b1"][data-translation-state="done"]');
   await expect(oldCard).toBeVisible();
   await expect(oldCard).toHaveAttribute('data-reused', 'true');
   const oldHeading = page.locator('text=Sample A · Inflight Service Manual (fixture)');
@@ -131,24 +129,18 @@ test('重新解析成功：状态可见 → 新内容替换 → 旧译文卡片�
   const newParseId = (await statusRes.json()).parseId;
   expect(newParseId).toBeTruthy();
   expect(newParseId).not.toBe(parseId1);
-  const list = await (
-    await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`)
-  ).json();
+  const list = await (await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`)).json();
   expect(list.parseId).toBe(newParseId);
   expect(list.translations).toEqual([]);
   // 旧 parseId 绑定的译文文件已真删。
-  expect(
-    fs.existsSync(path.join(service.dataDir, 'translations', docId, `${parseId1}.json`)),
-  ).toBe(false);
+  expect(fs.existsSync(path.join(service.dataDir, 'translations', docId, `${parseId1}.json`))).toBe(false);
 });
 
 test('重新解析后重新翻译：新译文保存落盘，展示与保存结果一致', async ({ page }) => {
   // 重新打开文档（新浏览器会话）：第 1 页为新解析（page-3 内容），译文空态。
   await openReader(page, docId);
   await expect(page.locator('.parse-entry-text')).toContainText('第 1 页解析完成');
-  await expect(page.locator('.parse-block[data-block-id="b1"]')).toContainText(
-    'Cabin equipment checks',
-  );
+  await expect(page.locator('.parse-block[data-block-id="b1"]')).toContainText('Cabin equipment checks');
   await expect(page.locator('.block-translation')).toHaveCount(0);
   const statusRes = await fetch(`${service.base}/api/documents/${docId}/pages/1/parse`);
   const newParseId = (await statusRes.json()).parseId;
@@ -156,15 +148,11 @@ test('重新解析后重新翻译：新译文保存落盘，展示与保存结�
   minimax.setDelay(400);
   const callsBefore = minimax.chatCalls();
   await page.locator('.parse-block[data-block-id="b1"] .block-translate-button').click();
-  const pending = page.locator(
-    '.block-translation[data-block-id="b1"][data-translation-state="loading"]',
-  );
+  const pending = page.locator('.block-translation[data-block-id="b1"][data-translation-state="loading"]');
   await expect(pending).toBeVisible();
   await expect(pending.locator('.translation-loading')).toContainText('翻译中');
 
-  const done = page.locator(
-    '.block-translation[data-block-id="b1"][data-translation-state="done"]',
-  );
+  const done = page.locator('.block-translation[data-block-id="b1"][data-translation-state="done"]');
   await expect(done).toBeVisible();
   await expect(done.locator('.translation-text')).toHaveText('【译】Cabin equipment checks');
   await expect(done.locator('.translation-source-tag')).toHaveText('内容块');
@@ -185,9 +173,7 @@ test('重新解析后重新翻译：新译文保存落盘，展示与保存结�
     targetLanguage: 'zh',
     text: '【译】Cabin equipment checks',
   });
-  const list = await (
-    await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`)
-  ).json();
+  const list = await (await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`)).json();
   expect(list.translations.map((t) => t.text)).toEqual(['【译】Cabin equipment checks']);
 });
 
@@ -196,9 +182,7 @@ test('重新解析失败：原因可见，旧内容与旧译文保留；重试�
   await openReader(page, docId);
   await page.locator('#page-next').click();
   await expect(page.locator('.parse-entry-text')).toContainText('第 2 页解析完成');
-  const card = page.locator(
-    '.block-translation[data-block-id="b1"][data-translation-state="done"]',
-  );
+  const card = page.locator('.block-translation[data-block-id="b1"][data-translation-state="done"]');
   await expect(card).toBeVisible();
 
   // 注入第 2 页转换失败 → 重新解析失败。
@@ -220,13 +204,9 @@ test('重新解析失败：原因可见，旧内容与旧译文保留；重试�
     'The reading position of this document',
   );
   await expect(card).toBeVisible();
-  const statusBefore = await (
-    await fetch(`${service.base}/api/documents/${docId}/pages/2/parse`)
-  ).json();
+  const statusBefore = await (await fetch(`${service.base}/api/documents/${docId}/pages/2/parse`)).json();
   expect(statusBefore.parseId).toBe(parseId2);
-  const list = await (
-    await fetch(`${service.base}/api/documents/${docId}/pages/2/translations`)
-  ).json();
+  const list = await (await fetch(`${service.base}/api/documents/${docId}/pages/2/translations`)).json();
   expect(list.parseId).toBe(parseId2);
   expect(list.translations).toHaveLength(1);
   const recordPath = path.join(service.dataDir, 'parses', docId, 'page-2.json');
@@ -234,31 +214,21 @@ test('重新解析失败：原因可见，旧内容与旧译文保留；重试�
     status: 'succeeded',
     parseId: parseId2,
   });
-  expect(
-    fs.existsSync(path.join(service.dataDir, 'translations', docId, `${parseId2}.json`)),
-  ).toBe(true);
+  expect(fs.existsSync(path.join(service.dataDir, 'translations', docId, `${parseId2}.json`))).toBe(true);
 
   // 解除注入 → 就地重试重新解析：成功替换为新内容，旧译文清空。
   docling.setFailPages({});
   docling.setBehavior([{ mode: 'success', document: PAGE3_DOC }]);
   await failed.locator('.parse-entry-retry').click();
   await expect(page.locator('.parse-entry[data-page-status="succeeded"]')).toBeVisible();
-  await expect(page.locator('.parse-block[data-block-id="b1"]')).toContainText(
-    'Cabin equipment checks',
-  );
+  await expect(page.locator('.parse-block[data-block-id="b1"]')).toContainText('Cabin equipment checks');
   await expect(page.locator('.block-translation')).toHaveCount(0);
-  const statusAfter = await (
-    await fetch(`${service.base}/api/documents/${docId}/pages/2/parse`)
-  ).json();
+  const statusAfter = await (await fetch(`${service.base}/api/documents/${docId}/pages/2/parse`)).json();
   expect(statusAfter.parseId).toBeTruthy();
   expect(statusAfter.parseId).not.toBe(parseId2);
-  const listAfter = await (
-    await fetch(`${service.base}/api/documents/${docId}/pages/2/translations`)
-  ).json();
+  const listAfter = await (await fetch(`${service.base}/api/documents/${docId}/pages/2/translations`)).json();
   expect(listAfter.parseId).toBe(statusAfter.parseId);
   expect(listAfter.translations).toEqual([]);
-  expect(
-    fs.existsSync(path.join(service.dataDir, 'translations', docId, `${parseId2}.json`)),
-  ).toBe(false);
+  expect(fs.existsSync(path.join(service.dataDir, 'translations', docId, `${parseId2}.json`))).toBe(false);
   docling.setBehavior(null);
 });

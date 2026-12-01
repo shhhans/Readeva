@@ -1,4 +1,5 @@
 import { fetchPageTranslations, requestDeleteTranslation, requestTranslation } from './api.js';
+import { escapeSelector } from './dom-utils.js';
 import { BLOCKS_CHANGED_EVENT } from './parse-panel.js';
 
 /** 默认目标语言（父规格：翻译默认中文；与服务端默认一致）。 */
@@ -34,11 +35,6 @@ async function sha256Hex(text) {
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
   return `fnv-${hash.toString(16).padStart(8, '0')}`;
-}
-
-/** 属性选择器值转义（译文 id 含 | 与 :，不含引号）。 */
-function cssAttr(value) {
-  return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 /** 原文预览截断（前 60 字符 + …；完整文本在 title 悬浮展示）。 */
@@ -152,7 +148,9 @@ export class Translator {
       this.generation += 1;
       this.fetchToken += 1;
       this.pending.clear();
-      this.blocksEl.querySelectorAll('.block-translation').forEach((el) => el.remove());
+      this.blocksEl.querySelectorAll('.block-translation').forEach((el) => {
+        el.remove();
+      });
     }
     this.syncSavedTranslations();
   }
@@ -288,12 +286,12 @@ export class Translator {
   /* ---------------- 渲染 ---------------- */
 
   getBlockEl(blockId) {
-    if (!/^[A-Za-z0-9_-]+$/.test(String(blockId))) return null;
-    return this.blocksEl.querySelector(`.parse-block[data-block-id="${blockId}"]`);
+    if (!blockId) return null;
+    return this.blocksEl.querySelector(`.parse-block[data-block-id="${escapeSelector(blockId)}"]`);
   }
 
   getTranslationEl(id) {
-    return this.blocksEl.querySelector(`.block-translation[data-translation-id="${cssAttr(id)}"]`);
+    return this.blocksEl.querySelector(`.block-translation[data-translation-id="${escapeSelector(id)}"]`);
   }
 
   isDone(id) {
@@ -353,7 +351,9 @@ export class Translator {
     const blockEl = this.getBlockEl(blockId);
     if (!blockEl) return null;
     const clone = blockEl.cloneNode(true);
-    clone.querySelectorAll('.block-translate-button, .block-translation').forEach((n) => n.remove());
+    clone.querySelectorAll('.block-translate-button, .block-translation').forEach((n) => {
+      n.remove();
+    });
     const text = normalizeSelectionText(clone.textContent);
     return text || null;
   }
@@ -447,7 +447,17 @@ export class Translator {
     }
   }
 
-  createTranslationEl({ id, sourceKind, blockId = null, targetLanguage, state, text = '', model = '', reused = false, sourceText = '' }) {
+  createTranslationEl({
+    id,
+    sourceKind,
+    blockId = null,
+    targetLanguage,
+    state,
+    text = '',
+    model = '',
+    reused = false,
+    sourceText = '',
+  }) {
     const el = document.createElement('div');
     el.className = `block-translation is-${state}`;
     el.dataset.translationId = id;

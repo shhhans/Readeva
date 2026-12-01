@@ -39,9 +39,9 @@ async function openReader(page, nameText) {
 }
 
 async function waitForPanelDone(page) {
-  await expect(
-    page.locator('#parse-state .parse-entry[data-page-status="succeeded"]'),
-  ).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
+    timeout: 15000,
+  });
 }
 
 async function jumpToPage(page, number) {
@@ -52,14 +52,12 @@ async function jumpToPage(page, number) {
 
 /** 覆盖框相对 canvas 的渲染坐标（CSS 像素）。 */
 async function boxRect(page, blockId) {
-  return page
-    .locator(`.page-block-box[data-block-id="${blockId}"]`)
-    .evaluate((el) => {
-      const canvas = document.getElementById('pdf-canvas');
-      const r = el.getBoundingClientRect();
-      const c = canvas.getBoundingClientRect();
-      return { left: r.left - c.left, top: r.top - c.top, width: r.width, height: r.height };
-    });
+  return page.locator(`.page-block-box[data-block-id="${blockId}"]`).evaluate((el) => {
+    const canvas = document.getElementById('pdf-canvas');
+    const r = el.getBoundingClientRect();
+    const c = canvas.getBoundingClientRect();
+    return { left: r.left - c.left, top: r.top - c.top, width: r.width, height: r.height };
+  });
 }
 
 /** 断言覆盖框渲染位置 ≈ bbox（PDF 点坐标）× 当前缩放。 */
@@ -69,9 +67,7 @@ async function expectBoxAtPdfCoordinates(page, blockId, bbox, zoom) {
   expect(Math.abs(rect.left - bbox.l * zoom), `left@${zoom}`).toBeLessThanOrEqual(tol);
   expect(Math.abs(rect.top - bbox.t * zoom), `top@${zoom}`).toBeLessThanOrEqual(tol);
   expect(Math.abs(rect.width - (bbox.r - bbox.l) * zoom), `width@${zoom}`).toBeLessThanOrEqual(tol);
-  expect(Math.abs(rect.height - (bbox.b - bbox.t) * zoom), `height@${zoom}`).toBeLessThanOrEqual(
-    tol,
-  );
+  expect(Math.abs(rect.height - (bbox.b - bbox.t) * zoom), `height@${zoom}`).toBeLessThanOrEqual(tol);
 }
 
 test('双向悬浮高亮：右侧内容块 ↔ 原页覆盖框互相高亮', async ({ page }) => {
@@ -132,9 +128,7 @@ test('主动定位：点击右侧内容块 → 原页定位；点击原页区域
   await page.locator('#parse-content .parse-block[data-block-id="b4"]').click();
   await expect(box4).toHaveClass(/active/);
   await expect(box4).toBeInViewport({ ratio: 0.5 });
-  await expect(
-    page.locator('#parse-content .parse-block[data-block-id="b4"]'),
-  ).toHaveClass(/active/);
+  await expect(page.locator('#parse-content .parse-block[data-block-id="b4"]')).toHaveClass(/active/);
 
   // 点击原页区域 → 右侧对应内容块进入视口并保持选中标记。
   await page.locator('#parse-content').evaluate((el) => {
@@ -146,9 +140,7 @@ test('主动定位：点击右侧内容块 → 原页定位；点击原页区域
   await expect(block0).toHaveClass(/active/);
   await expect(block0).toBeInViewport();
   // 选中态独占：上一个选中的块被清除。
-  await expect(
-    page.locator('.page-block-box[data-block-id="b4"]'),
-  ).not.toHaveClass(/active/);
+  await expect(page.locator('.page-block-box[data-block-id="b4"]')).not.toHaveClass(/active/);
 });
 
 test('缩放后覆盖层按当前缩放重算，bbox 定位仍准确', async ({ page }) => {
@@ -220,17 +212,13 @@ test('缺失/无效位置：内容照常展示，悬浮静默，主动定位有�
   await degenerate.click();
   await expect(toast).toBeVisible();
   await expect(toast).toContainText('没有可用位置');
-  await expect(
-    page.locator('#parse-state .parse-entry[data-page-status="succeeded"]'),
-  ).toBeVisible();
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible();
   await expect(page.locator('#parse-state .parse-entry[data-page-status="failed"]')).toHaveCount(0);
   await expect(page.locator('#parse-content .parse-block.active')).toHaveCount(0);
 
   await missing.click();
   await expect(toast).toBeVisible();
-  await expect(
-    page.locator('#parse-state .parse-entry[data-page-status="succeeded"]'),
-  ).toBeVisible();
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible();
 
   // 提示自动消失。
   await expect(toast).toBeHidden({ timeout: 6000 });

@@ -264,9 +264,7 @@ test('取回当前页解析绑定的全部译文；重启服务后恢复且不�
   expect(ids).toContain(`block:${heading.id}|en`);
   expect(ids.some((id) => id.startsWith('selection:'))).toBe(true);
   // 译文落盘在数据目录：translations/<docId>/<parseId>.json。
-  expect(fs.existsSync(path.join(service.dataDir, 'translations', docId, `${parseId1}.json`))).toBe(
-    true,
-  );
+  expect(fs.existsSync(path.join(service.dataDir, 'translations', docId, `${parseId1}.json`))).toBe(true);
 
   // 重启服务（同一数据目录）：译文直接恢复，解析不重跑，翻译服务零调用。
   const callsBefore = minimax.chatCalls();
@@ -373,9 +371,7 @@ test('防污染：解析替换期间返回的旧翻译响应不写入新解析',
   const pending = postTranslation(docId, 2, { parseId: parseId2, source });
   // 等待翻译请求真实到达上游（= 服务端已完成初始 parseId 校验并进入翻译调用），
   // 再替换解析——保证触发的是「解析替换期间返回的旧翻译响应」场景而非请求竞态。
-  await expect
-    .poll(async () => minimax.chatCalls(), { timeout: 5000 })
-    .toBe(callsBefore + 1);
+  await expect.poll(async () => minimax.chatCalls(), { timeout: 5000 }).toBe(callsBefore + 1);
 
   // 翻译在途期间重新解析第 2 页（外部删除记录 → 用不同 DoclingDocument 重新解析）。
   fs.rmSync(path.join(service.dataDir, 'parses', docId, 'page-2.json'), { force: true });
@@ -401,9 +397,7 @@ test('防污染：解析替换期间返回的旧翻译响应不写入新解析',
   const { body: list } = await getTranslations(docId, 2);
   expect(list.parseId).toBe(newParseId);
   expect(list.translations).toEqual([]);
-  expect(
-    fs.existsSync(path.join(service.dataDir, 'translations', docId, `${newParseId}.json`)),
-  ).toBe(false);
+  expect(fs.existsSync(path.join(service.dataDir, 'translations', docId, `${newParseId}.json`))).toBe(false);
 
   minimax.setDelay(0);
   docling.setBehavior(null);
@@ -581,9 +575,7 @@ test('删除译文持久化：重启服务后仍不返回（删除落盘）', as
     port: Number(service.port),
   });
   const { body } = await getTranslations(docId, 1);
-  expect(body.translations.some((t) => t.sourceText === 'delete persistence selection')).toBe(
-    false,
-  );
+  expect(body.translations.some((t) => t.sourceText === 'delete persistence selection')).toBe(false);
   // 重启后再次删除同一来源：仍 404（删除结果持久）。
   const again = await deleteTranslation(docId, 1, { parseId: parseId1, source });
   expect(again.status).toBe(404);
@@ -615,9 +607,7 @@ test('未配置密钥：503 与明确提示，配置端点 configured=false', as
       })
       .toBe('succeeded');
     const parseId = (
-      await (
-        await fetch(`${localService.base}/api/documents/${localDocId}/pages/1/parse/result`)
-      ).json()
+      await (await fetch(`${localService.base}/api/documents/${localDocId}/pages/1/parse/result`)).json()
     ).parse.parseId;
 
     const post = await fetch(`${localService.base}/api/documents/${localDocId}/pages/1/translations`, {

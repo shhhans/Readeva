@@ -8,20 +8,16 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function launch(dataDir, port, host, extraEnv = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(
-      process.execPath,
-      [SERVER_ENTRY],
-      {
-        env: {
-          ...process.env,
-          READEVA_PORT: String(port),
-          READEVA_HOST: host,
-          READEVA_DATA_DIR: dataDir,
-          ...extraEnv,
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
+    const proc = spawn(process.execPath, [SERVER_ENTRY], {
+      env: {
+        ...process.env,
+        READEVA_PORT: String(port),
+        READEVA_HOST: host,
+        READEVA_DATA_DIR: dataDir,
+        ...extraEnv,
       },
-    );
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -80,31 +76,35 @@ export async function startService({ dataDir, port = 0, host = '127.0.0.1', env 
   }
 }
 
-export function stopService(service) {
+function killTreeWin32(pid) {
   return new Promise((resolve) => {
-    const proc = service?.proc;
-    if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
-      resolve();
-      return;
-    }
-    let done = false;
-    const finish = () => {
-      if (!done) {
-        done = true;
-        resolve();
-      }
-    };
-    proc.once('exit', finish);
-    proc.kill();
-    setTimeout(() => {
-      if (!done) {
-        try {
-          proc.kill('SIGKILL');
-        } catch {
-          /* 已退出 */
-        }
-        finish();
-      }
-    }, 5000);
+    const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    killer.once('error', () => resolve());
+    killer.once('exit', () => resolve());
   });
+}
+
+export async function stopService(service) {
+  const proc = service?.proc;
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+    return;
+  }
+  const exited = new Promise((resolve) => proc.once('exit', () => resolve(true)));
+  if (process.platform === 'win32' && proc.pid) {
+    await killTreeWin32(proc.pid);
+  } else {
+    try {
+      proc.kill();
+    } catch {
+      /* 已退出 */
+    }
+  }
+  const ok = await Promise.race([exited, delay(5000).then(() => false)]);
+  if (!ok) {
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      /* 已退出 */
+    }
+  }
 }

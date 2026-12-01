@@ -1,0 +1,19 @@
+[project]
+name = "readeva-docling-service"
+version = "0.1.0"
+description = "Readeva local Docling PDF parsing service (docling-serve compatible wire protocol)"
+requires-python = ">=3.11"
+dependencies = [
+  "docling",
+  "docling-core",
+  "fastapi",
+  "python-multipart",
+  "uvicorn",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "BLE", "UP"]

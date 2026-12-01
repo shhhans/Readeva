@@ -79,7 +79,10 @@ export class Library {
     const chain = this.docLocks.get(id) ?? Promise.resolve();
     // 先前临界区失败不阻断后续（每个临界区各自感知成败）。
     const next = chain.then(fn, fn);
-    this.docLocks.set(id, next.catch(() => {}));
+    this.docLocks.set(
+      id,
+      next.catch(() => {}),
+    );
     return next;
   }
 
@@ -239,10 +242,7 @@ export class Library {
       ...clampProgress({ page, zoom }, doc.pageCount),
       updatedAt: new Date().toISOString(),
     };
-    await writeFileAtomic(
-      path.join(this.progressDir, `${id}.json`),
-      JSON.stringify(progress, null, 2),
-    );
+    await writeFileAtomic(path.join(this.progressDir, `${id}.json`), JSON.stringify(progress, null, 2));
     doc.lastReadPage = progress.page;
     doc.lastReadAt = progress.updatedAt;
     await this.persistDocuments();

@@ -93,15 +93,7 @@ test('结果包含标题/段落/列表/表格/图片资源与可用位置，页�
   expect(parse.parseId).toMatch(/^[0-9a-f]{64}$/);
 
   const kinds = parse.blocks.map((b) => b.kind);
-  expect(kinds).toEqual([
-    'heading',
-    'heading',
-    'list',
-    'table',
-    'image',
-    'list',
-    'paragraph',
-  ]);
+  expect(kinds).toEqual(['heading', 'heading', 'list', 'table', 'image', 'list', 'paragraph']);
 
   const [title, section, unordered, table, image, ordered, caption] = parse.blocks;
   expect(title).toMatchObject({ kind: 'heading', level: 1, text: 'Sample A · Chapter 2' });
@@ -130,10 +122,7 @@ test('结果包含标题/段落/列表/表格/图片资源与可用位置，页�
   expect(image.bbox).toBeTruthy();
 
   expect(ordered.ordered).toBe(true);
-  expect(ordered.items).toEqual([
-    'Remove the checklist card from the rack.',
-    'Stow the spare label set.',
-  ]);
+  expect(ordered.items).toEqual(['Remove the checklist card from the rack.', 'Stow the spare label set.']);
 
   // 缺少位置的段落仍然展示（bbox 为 null，不阻断）。
   expect(caption.kind).toBe('paragraph');
@@ -236,8 +225,12 @@ test('不同页的解析相互独立（按页保存）', async ({ request }) => 
   expect(start.status()).toBe(202);
   await waitForStatus(request, 1, 'succeeded');
 
-  const page1 = await (await request.get(`${service.base}/api/documents/${docId}/pages/1/parse/result`)).json();
-  const page5 = await (await request.get(`${service.base}/api/documents/${docId}/pages/5/parse/result`)).json();
+  const page1 = await (
+    await request.get(`${service.base}/api/documents/${docId}/pages/1/parse/result`)
+  ).json();
+  const page5 = await (
+    await request.get(`${service.base}/api/documents/${docId}/pages/5/parse/result`)
+  ).json();
   expect(page1.parse.parseId).not.toBe(page5.parse.parseId);
   expect(page1.parse.page).toBe(1);
   expect(page5.parse.page).toBe(5);
@@ -251,7 +244,9 @@ test('参数校验：非法页码与未知文档', async ({ request }) => {
   }
   const missing = await request.get(`${service.base}/api/documents/${'0'.repeat(64)}/pages/1/parse`);
   expect(missing.status()).toBe(404);
-  const missingResult = await request.get(`${service.base}/api/documents/${'0'.repeat(64)}/pages/1/parse/result`);
+  const missingResult = await request.get(
+    `${service.base}/api/documents/${'0'.repeat(64)}/pages/1/parse/result`,
+  );
   expect(missingResult.status()).toBe(404);
   const missingFile = await request.get(`${service.base}/api/documents/${docId}/pages/9/parse`);
   expect(missingFile.status()).toBe(400);

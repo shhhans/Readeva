@@ -65,11 +65,9 @@ async function getSession(request, docId) {
 }
 
 /** mock 记录的真实单页提交顺序（审查靶子：断言看实际请求顺序）。 */
-const convertSeq = () =>
-  mock.requests.filter((r) => r.kind === 'convert').map((r) => r.filename);
+const convertSeq = () => mock.requests.filter((r) => r.kind === 'convert').map((r) => r.filename);
 
-const waitFor = (fn, timeout = 20000) =>
-  expect.poll(fn, { timeout, intervals: [100, 200, 500] });
+const waitFor = (fn, timeout = 20000) => expect.poll(fn, { timeout, intervals: [100, 200, 500] });
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -92,7 +90,9 @@ test('验收 1：浏览器关闭后独立本地服务继续运行（最后一次
   expect(snap.failed).toBe(0);
 });
 
-test('验收 2：宽限期到期——运行中的页继续跑完并持久保存，尚未开始的任务清除（不派发），幂等', async ({ request }) => {
+test('验收 2：宽限期到期——运行中的页继续跑完并持久保存，尚未开始的任务清除（不派发），幂等', async ({
+  request,
+}) => {
   // 拉长单页转换耗时（约 1s/页），使「运行中页」跨宽限期（800ms）继续运行。
   await setup({ mockOptions: { convertDelayMs: 500 }, env: { READEVA_CLIENT_GRACE_MS: '800' } });
   const doc = await importFixture(FIXTURE_A, 'sample-a.pdf', request);
@@ -124,9 +124,7 @@ test('验收 2：宽限期到期——运行中的页继续跑完并持久保存
   expect(snap.succeeded).toBe(1);
   expect(snap.queued + snap.running).toBe(0);
   expect(mock.convertCalls()).toBe(1);
-  const reused = await (
-    await request.post(`${service.base}/api/documents/${doc.id}/pages/1/parse`)
-  ).json();
+  const reused = await (await request.post(`${service.base}/api/documents/${doc.id}/pages/1/parse`)).json();
   expect(reused).toMatchObject({ page: 1, status: 'succeeded', reused: true });
   expect(mock.convertCalls()).toBe(1);
 });
@@ -203,7 +201,9 @@ test('验收 4：重连取回已完成成果（不重新解析）并按当前阅
   expect(mock.convertCalls()).toBe(8);
 });
 
-test('默认宽限期 300000ms：不配置时 session 端点报告 5 分钟默认值（隐藏标签节流取舍）', async ({ request }) => {
+test('默认宽限期 300000ms：不配置时 session 端点报告 5 分钟默认值（隐藏标签节流取舍）', async ({
+  request,
+}) => {
   await setup(); // 不设 READEVA_CLIENT_GRACE_MS
   const doc = await importFixture(FIXTURE_A, 'sample-a.pdf', request);
 
@@ -218,7 +218,9 @@ test('默认宽限期 300000ms：不配置时 session 端点报告 5 分钟默�
   expect(later.expired).toBe(false);
 });
 
-test('验收 5 配套：会话端点只读观察（不刷新 lastSeen）、宽限期可配置、未配置解析服务时降级', async ({ request }) => {
+test('验收 5 配套：会话端点只读观察（不刷新 lastSeen）、宽限期可配置、未配置解析服务时降级', async ({
+  request,
+}) => {
   await setup({ env: { READEVA_CLIENT_GRACE_MS: '1000' } });
   const doc = await importFixture(FIXTURE_A, 'sample-a.pdf', request);
 
@@ -236,9 +238,7 @@ test('验收 5 配套：会话端点只读观察（不刷新 lastSeen）、宽�
   await waitFor(async () => (await getSession(request, doc.id)).expired).toBe(true);
 
   // 未知文档 404；未配置解析服务时 supported:false 降级。
-  const missing = await request.get(
-    `${service.base}/api/documents/${'0'.repeat(64)}/session`,
-  );
+  const missing = await request.get(`${service.base}/api/documents/${'0'.repeat(64)}/session`);
   expect(missing.status()).toBe(404);
 
   await stopService(service);
@@ -270,14 +270,14 @@ test('跨文档取任务轮转（round-robin，并发 1）：严格交替派发�
 
   // 按单页字节 sha256 把 mock 提交记录映射回 (文档, 页码)，断言交替顺序。
   const shaMap = await buildPageShaMap();
-  const seq = mock.requests
-    .filter((r) => r.kind === 'convert')
-    .map((r) => shaMap[r.sha256] ?? r.filename);
+  const seq = mock.requests.filter((r) => r.kind === 'convert').map((r) => shaMap[r.sha256] ?? r.filename);
   expect(seq).toEqual(['A1', 'B1', 'A2', 'B2', 'A3', 'B3', 'A4', 'B4', 'A5', 'A6', 'A7', 'A8']);
   expect(mock.convertCalls()).toBe(12);
 });
 
-test('跨文档取任务轮转（round-robin，并发 2）：A 未排空前 B 已开始，每页恰好一次转换', async ({ request }) => {
+test('跨文档取任务轮转（round-robin，并发 2）：A 未排空前 B 已开始，每页恰好一次转换', async ({
+  request,
+}) => {
   await setup({ mockOptions: { convertDelayMs: 200 }, env: { READEVA_PARSE_CONCURRENCY: '2' } });
   const docC = await importFixture(FIXTURE_A, 'sample-a.pdf', request);
   const docD = await importFixture(FIXTURE_B, 'sample-b.pdf', request);
@@ -291,9 +291,7 @@ test('跨文档取任务轮转（round-robin，并发 2）：A 未排空前 B �
   }).toBe(12);
 
   const shaMap = await buildPageShaMap();
-  const seq = mock.requests
-    .filter((r) => r.kind === 'convert')
-    .map((r) => shaMap[r.sha256] ?? r.filename);
+  const seq = mock.requests.filter((r) => r.kind === 'convert').map((r) => shaMap[r.sha256] ?? r.filename);
   // 反饥饿：B 的首个转换发生在 A 完成之前（轮转保证 A 不排空）；12 页各一次。
   expect(seq.indexOf('B1')).toBeLessThan(seq.indexOf('A8'));
   expect(mock.convertCalls()).toBe(12);

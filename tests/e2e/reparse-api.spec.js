@@ -70,9 +70,7 @@ async function postReparse(doc, page) {
 /** 解析指定页并等待成功，返回解析结果（parseId/blocks）。 */
 async function parsePageAndWait(doc, page) {
   await fetch(`${service.base}/api/documents/${doc}/pages/${page}/parse`, { method: 'POST' });
-  await expect
-    .poll(async () => (await getStatus(doc, page)).body.status)
-    .toBe('succeeded');
+  await expect.poll(async () => (await getStatus(doc, page)).body.status).toBe('succeeded');
   return (await getResult(doc, page)).body.parse;
 }
 
@@ -131,9 +129,7 @@ test('重新解析成功：整体替换该页解析，清除旧绑定译文（�
   const reparseRes = await postReparse(docId, 1);
   expect(reparseRes.status).toBe(202);
   expect((await reparseRes.json()).reparse).toBe(true);
-  await expect
-    .poll(async () => (await getStatus(docId, 1)).body.status)
-    .toBe('succeeded');
+  await expect.poll(async () => (await getStatus(docId, 1)).body.status).toBe('succeeded');
   expect(docling.convertCalls()).toBe(convertsBefore + 1);
 
   const { body: newStatus } = await getStatus(docId, 1);
@@ -183,9 +179,7 @@ test('重新解析成功：整体替换该页解析，清除旧绑定译文（�
   });
   const { body: listAfterRestart } = await getTranslations(docId, 1);
   expect(listAfterRestart.parseId).toBe(newParseId);
-  expect(listAfterRestart.translations.map((t) => t.sourceText)).toEqual([
-    'fresh after replace selection',
-  ]);
+  expect(listAfterRestart.translations.map((t) => t.sourceText)).toEqual(['fresh after replace selection']);
   expect(fs.existsSync(translationsFile(docId, oldParseId))).toBe(false);
   expect(fs.readdirSync(translationsDir(docId)).sort()).toEqual([`${newParseId}.json`]);
   expect(docling.convertCalls()).toBe(convertsBeforeRestart);
@@ -218,9 +212,7 @@ test('相同内容重新解析：解析身份不变，绑定译文保留', async
   const convertsBefore = docling.convertCalls();
   docling.setBehavior([{ mode: 'success' }]);
   expect((await postReparse(docId, 2)).status).toBe(202);
-  await expect
-    .poll(async () => (await getStatus(docId, 2)).body.status)
-    .toBe('succeeded');
+  await expect.poll(async () => (await getStatus(docId, 2)).body.status).toBe('succeeded');
   const { body: status2 } = await getStatus(docId, 2);
   expect(status2.parseId).toBe(parseId2);
   expect(docling.convertCalls()).toBe(convertsBefore + 1); // 确实重新解析了
@@ -276,9 +268,7 @@ test('重新解析失败：保留原解析及译文（不落盘失败记录）�
   docling.setFailPages({});
   docling.setBehavior([{ mode: 'success', document: DEFAULT_DOC }]);
   expect((await postReparse(docId, 3)).status).toBe(202);
-  await expect
-    .poll(async () => (await getStatus(docId, 3)).body.status)
-    .toBe('succeeded');
+  await expect.poll(async () => (await getStatus(docId, 3)).body.status).toBe('succeeded');
   const { body: recovered } = await getStatus(docId, 3);
   expect(recovered.parseId).toBeTruthy();
   expect(recovered.parseId).not.toBe(parseId3);
@@ -310,15 +300,11 @@ test('迟到翻译响应：重新解析替换后旧响应 409、零写入', asyn
     parseId: parseId4,
     source: { kind: 'selection', text: 'late guard selection' },
   });
-  await expect
-    .poll(async () => minimax.chatCalls(), { timeout: 5000 })
-    .toBe(callsBefore + 1);
+  await expect.poll(async () => minimax.chatCalls(), { timeout: 5000 }).toBe(callsBefore + 1);
 
   docling.setBehavior([{ mode: 'success', document: PAGE3_DOC }]);
   expect((await postReparse(docId, 4)).status).toBe(202);
-  await expect
-    .poll(async () => (await getStatus(docId, 4)).body.status)
-    .toBe('succeeded');
+  await expect.poll(async () => (await getStatus(docId, 4)).body.status).toBe('succeeded');
   const { body: status4 } = await getStatus(docId, 4);
   expect(status4.parseId).not.toBe(parseId4);
 
@@ -353,9 +339,7 @@ test('写入顺序：替换前已入链的旧译文保存先执行，随后被�
 
   expect((await pendingTranslation).status).toBe(201); // 旧解析身份下保存成功
   expect((await pendingReparse).status).toBe(202);
-  await expect
-    .poll(async () => (await getStatus(docId, 5)).body.status)
-    .toBe('succeeded');
+  await expect.poll(async () => (await getStatus(docId, 5)).body.status).toBe('succeeded');
   const { body: status5 } = await getStatus(docId, 5);
   expect(status5.parseId).not.toBe(parseId5);
 
@@ -364,9 +348,7 @@ test('写入顺序：替换前已入链的旧译文保存先执行，随后被�
   expect(list.parseId).toBe(status5.parseId);
   expect(list.translations).toEqual([]);
   expect(fs.existsSync(translationsFile(docId, parseId5))).toBe(false);
-  expect(fs.readdirSync(translationsDir(docId)).filter((f) => f === `${parseId5}.json`)).toEqual(
-    [],
-  );
+  expect(fs.readdirSync(translationsDir(docId)).filter((f) => f === `${parseId5}.json`)).toEqual([]);
   docling.setConvertDelay(0);
   minimax.setDelay(0);
   docling.setBehavior(null);
@@ -375,8 +357,7 @@ test('写入顺序：替换前已入链的旧译文保存先执行，随后被�
 /* ---------------- 调度语义（沿用 #5） ---------------- */
 
 test('重新解析进行中：状态 running/queued 带 reparse 标记；并发占满时置顶排队', async () => {
-  const page6 = await parsePageAndWait(docId, 6);
-  const parseId6 = page6.parseId;
+  await parsePageAndWait(docId, 6);
 
   // 进行中：转换放慢后发起重解析，状态 running + reparse:true。
   docling.setConvertDelay(500);
@@ -385,9 +366,7 @@ test('重新解析进行中：状态 running/queued 带 reparse 标记；并发�
   expect(await res.json()).toMatchObject({ status: 'running', reparse: true });
   const { body: runningStatus } = await getStatus(docId, 6);
   expect(runningStatus).toMatchObject({ status: 'running', reparse: true });
-  await expect
-    .poll(async () => (await getStatus(docId, 6)).body.status)
-    .toBe('succeeded');
+  await expect.poll(async () => (await getStatus(docId, 6)).body.status).toBe('succeeded');
   docling.setConvertDelay(0);
 
   // 并发占满：两个显式解析占槽后重解析置顶排队（queuePosition 0 + reparse:true）。
@@ -415,9 +394,7 @@ test('重新解析进行中：状态 running/queued 带 reparse 标记；并发�
   docling.setConvertDelay(0);
   await expect
     .poll(async () => {
-      const statuses = await Promise.all(
-        [6, 7, 8].map(async (p) => (await getStatus(docId, p)).body.status),
-      );
+      const statuses = await Promise.all([6, 7, 8].map(async (p) => (await getStatus(docId, p)).body.status));
       return statuses.every((s) => s === 'succeeded') ? 'all-succeeded' : statuses.join(',');
     })
     .toBe('all-succeeded');
@@ -448,9 +425,7 @@ test('未解析页 reparse 等同显式解析请求（无替换语义）；参�
   const reparseRes = await postReparse(docB.id, 2);
   expect(reparseRes.status).toBe(202);
   expect(await reparseRes.json()).toMatchObject({ reparse: false });
-  await expect
-    .poll(async () => (await getStatus(docB.id, 2)).body.status)
-    .toBe('succeeded');
+  await expect.poll(async () => (await getStatus(docB.id, 2)).body.status).toBe('succeeded');
   const { body: resultBody } = await getResult(docB.id, 2);
   const docBParseId = resultBody.parse.parseId;
   expect(docBParseId).toBeTruthy();
@@ -469,10 +444,9 @@ test('未配置解析服务：重新解析 503', async () => {
       body: fs.readFileSync(FIXTURE_A),
     });
     const localDocId = (await res.json()).document.id;
-    const reparseRes = await fetch(
-      `${localService.base}/api/documents/${localDocId}/pages/1/reparse`,
-      { method: 'POST' },
-    );
+    const reparseRes = await fetch(`${localService.base}/api/documents/${localDocId}/pages/1/reparse`, {
+      method: 'POST',
+    });
     expect(reparseRes.status).toBe(503);
     expect((await reparseRes.json()).error).toBe('docling service not configured');
   } finally {
