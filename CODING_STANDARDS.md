@@ -13,7 +13,7 @@
   - 仅在参数未提供时回退默认值；
   - 显式传入非数字、越界值、负数（不允许时）或未知枚举时，启动阶段立即打印明确错误并 `process.exit(1)`；
   - 禁止用 `Number(x) || default` 或静默把 `NaN` 降级为默认值掩盖配置错误。
-- **存量兼容说明**：既有 `server/page-tasks.js` 中的 `concurrency` 下限钳制与 `clientGraceMs` 非法值回退属于**已知偏差（待专门 Issue 收口）**，当前由既有测试锁定不做破坏性变更；**所有新增配置项与后续配置重构均须严格遵守本条 fail-fast 规则，禁止 `NaN` 静默降级**。
+- **存量兼容说明**：除既有 `server/page-tasks.js` 中的 `concurrency` 下限钳制与 `clientGraceMs` 非法值回退外，`server/index.js` 与 `server/minimax.js` 等既有数值配置解析参数同样属于**存量已知偏差（待后续专门 Issue 收口）**，当前不做破坏性变更；**所有新增配置项与后续配置重构均须严格遵守本条 fail-fast 规则，禁止 `NaN` 静默降级**。
 
 ## 3. 输入校验先于落盘
 
@@ -43,7 +43,13 @@
 
 ## 提交前本地自检
 
-本仓库统一使用 **LF** 行尾（由 `.gitattributes` 与 Biome `formatter.lineEnding: "lf"` 共同约束，确保 Windows 与 Linux CI 一致通过）。
+本仓库统一使用 **LF** 行尾（由 `.gitattributes` 的 `* text=auto eol=lf` 与 Biome `formatter.lineEnding: "lf"` 共同约束，确保 Windows 与 Linux CI 一致通过）。
+
+> **既有 Windows 检出（`core.autocrlf=true`）迁移至 LF 指引**：
+> - **触发症状**：老工作树拉取含 `.gitattributes`（`eol=lf`）的提交后，`.gitattributes` 仅对重新检出的文件生效；未被本次拉取触碰的文件在工作树中仍保留 CRLF，导致 `git status` 完全干净，但 `npm run check`（Biome `lineEnding: "lf"`）报格式化/行尾错误（注意：`git add --renormalize .`、`git checkout -- .`、`git restore --worktree .` 均不会刷新这些残留 CRLF 文件）。
+> - **推荐处方（二选一）**：
+>   1. 确保当前无未提交改动（`git status` 为空）后，执行 `git rm --cached -r . && git reset --hard` 强制按 `.gitattributes` 重新检出 LF；
+>   2. 或执行 `npm run format`（将 Biome 覆盖文件改写为 LF）。
 
 ```powershell
 # JS/Node lint + format 检查
