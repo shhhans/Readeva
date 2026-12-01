@@ -18,6 +18,7 @@ import { ParsePanel } from './parse-panel.js';
 import { PageLinkage } from './page-linkage.js';
 import { WordLookup } from './dictionary.js';
 import { Translator } from './translator.js';
+import { escapeSelector } from './dom-utils.js';
 
 const state = {
   view: 'library',
@@ -211,7 +212,9 @@ function sanitizeFilename(name) {
 async function handleBundleExport(doc) {
   if (!doc?.id) return;
   const status = $('#bundle-status');
-  const button = document.querySelector(`button[data-bundle-export][data-doc-id="${doc.id}"]`);
+  const button = document.querySelector(
+    `button[data-bundle-export][data-doc-id="${escapeSelector(doc.id)}"]`,
+  );
   try {
     if (button) button.disabled = true;
     showStatus(status, `正在导出「${doc.name}」的成果包…`);
@@ -221,10 +224,7 @@ async function handleBundleExport(doc) {
       (count, page) => count + (page.translations?.length ?? 0),
       0,
     );
-    downloadBlob(
-      blob,
-      `${sanitizeFilename(bundle.document?.name)}.readeva.json`,
-    );
+    downloadBlob(blob, `${sanitizeFilename(bundle.document?.name)}.readeva.json`);
     showStatus(
       status,
       `成果包已导出：${bundle.pages?.length ?? 0} 页解析、${translations} 条译文、阅读位置第 ${bundle.readingPosition?.page ?? 1} 页（不含 PDF）。`,
@@ -265,7 +265,8 @@ async function handleBundleFile(file) {
   } catch (err) {
     showStatus(status, '');
     openBundleDialog({
-      message: err.status === 409 ? `导入已取消：${err.message}` : `导入已取消：成果包格式无效——${err.message}`,
+      message:
+        err.status === 409 ? `导入已取消：${err.message}` : `导入已取消：成果包格式无效——${err.message}`,
     });
     return;
   }
@@ -294,9 +295,7 @@ async function applyBundleImport(mode) {
       showStatus(status, '没有需要导入的页面，未做任何修改。');
       return;
     }
-    const restored = result.readingPosition
-      ? `，阅读位置已恢复（第 ${result.readingPosition.page} 页）`
-      : '';
+    const restored = result.readingPosition ? `，阅读位置已恢复（第 ${result.readingPosition.page} 页）` : '';
     showStatus(
       status,
       `导入完成：写入 ${result.writtenPages.length} 页（覆盖已有 ${result.replacedPages.length}、补缺 ${result.addedPages.length}），` +
@@ -355,10 +354,7 @@ async function handleDocumentDelete(doc) {
   try {
     showStatus(status, `正在删除「${doc.name}」…`);
     await deleteDocument(doc.id);
-    showStatus(
-      status,
-      `已删除「${doc.name}」：书库副本、解析结果、译文与阅读位置已移除（源文件不受影响）。`,
-    );
+    showStatus(status, `已删除「${doc.name}」：书库副本、解析结果、译文与阅读位置已移除（源文件不受影响）。`);
   } catch (err) {
     showStatus(status, `删除失败：${err.message}`);
     return;

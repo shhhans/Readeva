@@ -101,9 +101,7 @@ test('内容块翻译：请求中状态可见 → 译文显示在对应块旁（
   await expect(pending.locator('.translation-loading')).toContainText('翻译中');
 
   // 完成：译文紧跟来源块，头部标注来源/目标语言/引擎；无复用标注（本次新翻译）。
-  const done = page.locator(
-    '.block-translation[data-source-kind="block"][data-translation-state="done"]',
-  );
+  const done = page.locator('.block-translation[data-source-kind="block"][data-translation-state="done"]');
   await expect(done).toBeVisible();
   await expect(done.locator('.translation-text')).toContainText('【译】');
   await expect(done.locator('.translation-source-tag')).toHaveText('内容块');
@@ -175,9 +173,7 @@ test('重开文档恢复：已保存译文就地恢复并标注「已有译文�
   const callsBefore = minimax.chatCalls();
   await openReader(page, docId);
 
-  const done = page.locator(
-    '.block-translation[data-source-kind="block"][data-translation-state="done"]',
-  );
+  const done = page.locator('.block-translation[data-source-kind="block"][data-translation-state="done"]');
   await expect(done).toBeVisible();
   await expect(done).toHaveAttribute('data-reused', 'true');
   await expect(done.locator('.translation-reused')).toHaveText('已有译文');
@@ -193,9 +189,7 @@ test('重开文档恢复：已保存译文就地恢复并标注「已有译文�
 
 test('译文可折叠：收起/展开', async ({ page }) => {
   await openReader(page, docId);
-  const done = page.locator(
-    '.block-translation[data-source-kind="block"][data-translation-state="done"]',
-  );
+  const done = page.locator('.block-translation[data-source-kind="block"][data-translation-state="done"]');
   await expect(done).toBeVisible();
   await expect(done.locator('.translation-text')).toBeVisible();
   await done.locator('.translation-toggle').click();
@@ -215,9 +209,7 @@ test('失败状态可见且不写入：重试成功后恢复', async ({ page }) 
   ]);
 
   await page.locator('.parse-block[data-block-id="b2"] .block-translate-button').click();
-  const failed = page.locator(
-    '.block-translation[data-block-id="b2"][data-translation-state="error"]',
-  );
+  const failed = page.locator('.block-translation[data-block-id="b2"][data-translation-state="error"]');
   await expect(failed).toBeVisible();
   await expect(failed.locator('.translation-error')).toContainText('翻译失败');
   await expect(failed.locator('.translation-error')).toContainText('mock upstream down');
@@ -313,9 +305,7 @@ test('多译文映射：每条译文卡片展示对应原文预览与来源标�
 
   // DOM 顺序：块译文（来源是整块）在选文译文之前。
   const order = await page.evaluate(() => {
-    const cards = [
-      ...document.querySelectorAll('.block-translation[data-translation-state="done"]'),
-    ];
+    const cards = [...document.querySelectorAll('.block-translation[data-translation-state="done"]')];
     const blockIdx = cards.findIndex((el) => el.dataset.sourceKind === 'block');
     const selIdx = cards.findIndex((el) => el.dataset.sourceKind === 'selection');
     return { blockIdx, selIdx };
@@ -345,10 +335,7 @@ test('多译文映射：每条译文卡片展示对应原文预览与来源标�
   await expect(selCard.locator('.translation-source-preview')).toHaveText(
     '原文：The reading position of this document is stored per content …',
   );
-  await expect(selCard.locator('.translation-source-preview')).toHaveAttribute(
-    'title',
-    fullSelection,
-  );
+  await expect(selCard.locator('.translation-source-preview')).toHaveAttribute('title', fullSelection);
   await expect(selCard.locator('.translation-source-tag')).toHaveText('选文');
   await expect(selCard).toHaveAttribute('data-source-text', fullSelection);
 });
@@ -370,9 +357,7 @@ test('删除译文：删除按钮 → 译文就地消失 → 重开不恢复', a
   // 重开：选文译文不再恢复；块译文仍在。
   await openReader(page, docId);
   await expect(page.locator('.block-translation[data-source-kind="selection"]')).toHaveCount(0);
-  const blockCard = page.locator(
-    '.block-translation[data-block-id="b1"][data-translation-state="done"]',
-  );
+  const blockCard = page.locator('.block-translation[data-block-id="b1"][data-translation-state="done"]');
   await expect(blockCard).toBeVisible();
 
   // 删除块译文（b1 与 b2）：就地消失。

@@ -80,11 +80,7 @@ export class ParseStore {
     }
     // 状态索引加速（冷启动免首轮逐页读全量）。
     const indexEntry = this.readIndex(docId)?.pages?.[String(page)] ?? null;
-    if (
-      indexEntry &&
-      indexEntry.pageFileMtimeMs === stat.mtimeMs &&
-      indexEntry.pageFileSize === stat.size
-    ) {
+    if (indexEntry && indexEntry.pageFileMtimeMs === stat.mtimeMs && indexEntry.pageFileSize === stat.size) {
       const status = {
         status: indexEntry.status,
         parseId: indexEntry.parseId ?? null,
@@ -164,7 +160,10 @@ export class ParseStore {
     this.statusCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, status: statusView });
     const chain = this.indexChains.get(docId) ?? Promise.resolve();
     const next = chain.then(() => this._writeIndexEntry(docId, page, statusView, stat));
-    this.indexChains.set(docId, next.catch(() => {}));
+    this.indexChains.set(
+      docId,
+      next.catch(() => {}),
+    );
     return next;
   }
 
@@ -172,8 +171,7 @@ export class ParseStore {
     try {
       const file = this.indexFile(docId);
       const current = this.readIndex(docId);
-      const index =
-        current ?? { schemaVersion: PARSE_SCHEMA_VERSION, documentId: docId, pages: {} };
+      const index = current ?? { schemaVersion: PARSE_SCHEMA_VERSION, documentId: docId, pages: {} };
       index.pages[String(page)] = {
         status: status.status,
         parseId: status.parseId,

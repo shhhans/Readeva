@@ -124,9 +124,9 @@ test.describe('词典构建脚本', () => {
         '',
       ].join('\n'),
     );
-    await expect(
-      buildDictionary({ csvPath: csv, outDir: out, minEntries: 1000 }),
-    ).rejects.toThrow(/only 2 entries parsed/);
+    await expect(buildDictionary({ csvPath: csv, outDir: out, minEntries: 1000 })).rejects.toThrow(
+      /only 2 entries parsed/,
+    );
     // 失败时不产出词典目录（不留下空词典/残缺词典）。
     expect(fs.existsSync(out)).toBe(false);
   });
@@ -136,9 +136,7 @@ test.describe('词典构建脚本', () => {
     const csv = path.join(dir, 'ecdict.csv');
     const out = path.join(dir, 'out');
     fs.writeFileSync(csv, '<!DOCTYPE html>\n<html><body>404: Not Found</body></html>\n');
-    await expect(buildDictionary({ csvPath: csv, outDir: out })).rejects.toThrow(
-      /not a CSV file/,
-    );
+    await expect(buildDictionary({ csvPath: csv, outDir: out })).rejects.toThrow(/not a CSV file/);
     expect(fs.existsSync(out)).toBe(false);
   });
 
@@ -284,18 +282,14 @@ test.describe('ECDICT 词条查询 API', () => {
   });
 
   test('大写词条以原始词形返回（NASA）', async ({ request }) => {
-    const res = await request.get(
-      `${service.base}/api/dictionary/lookup?word=${encodeURIComponent('nasa')}`,
-    );
+    const res = await request.get(`${service.base}/api/dictionary/lookup?word=${encodeURIComponent('nasa')}`);
     expect(res.status()).toBe(200);
     expect((await res.json()).entry.word).toBe('NASA');
   });
 
   test('撇号与连字符词条命中（ECDICT 收录 ’hood、-gate）', async ({ request }) => {
     for (const word of ["'hood", '-gate']) {
-      const res = await request.get(
-        `${service.base}/api/dictionary/lookup?word=${encodeURIComponent(word)}`,
-      );
+      const res = await request.get(`${service.base}/api/dictionary/lookup?word=${encodeURIComponent(word)}`);
       expect(res.status()).toBe(200);
       expect((await res.json()).entry.word).toBe(word);
     }
@@ -318,9 +312,7 @@ test.describe('ECDICT 词条查询 API', () => {
 
   test('超长查询：与「未收录」同一语义（404），不再报非法参数', async ({ request }) => {
     const long = 'a'.repeat(81);
-    const res = await request.get(
-      `${service.base}/api/dictionary/lookup?word=${encodeURIComponent(long)}`,
-    );
+    const res = await request.get(`${service.base}/api/dictionary/lookup?word=${encodeURIComponent(long)}`);
     expect(res.status()).toBe(404);
     expect((await res.json()).error).toBe('entry not found');
   });

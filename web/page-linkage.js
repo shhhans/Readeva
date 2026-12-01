@@ -1,20 +1,12 @@
 import { RENDER_EVENT } from './pdf-viewer.js';
 import { BLOCKS_CHANGED_EVENT } from './parse-panel.js';
+import { escapeSelector } from './dom-utils.js';
 
 const TOAST_AUTO_HIDE_MS = 3000;
 
-const CSS_ESCAPE_SUPPORTED = typeof CSS !== 'undefined' && typeof CSS.escape === 'function';
-
-function escapeSelector(value) {
-  return CSS_ESCAPE_SUPPORTED ? CSS.escape(value) : (value ?? '').replace(/"/g, '\\"');
-}
-
 /** 校验 bbox 数值有效性：四个坐标必须为有限数字。 */
 function validBboxNumbers(bbox) {
-  return (
-    bbox &&
-    [bbox.l, bbox.t, bbox.r, bbox.b].every((v) => typeof v === 'number' && Number.isFinite(v))
-  );
+  return bbox && [bbox.l, bbox.t, bbox.r, bbox.b].every((v) => typeof v === 'number' && Number.isFinite(v));
 }
 
 /**
@@ -158,7 +150,7 @@ export class PageLinkage {
     const fx = cssWidth / pointWidth;
     const fy = cssHeight / pointHeight;
 
-    let left = bbox.l * fx;
+    const left = bbox.l * fx;
     let top;
     let height;
     if (bbox.coordOrigin === 'BOTTOMLEFT') {

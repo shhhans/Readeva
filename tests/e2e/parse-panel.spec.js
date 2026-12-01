@@ -37,9 +37,9 @@ async function openReader(page, nameText) {
 }
 
 async function waitForPanelDone(page) {
-  await expect(
-    page.locator('#parse-state .parse-entry[data-page-status="succeeded"]'),
-  ).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
+    timeout: 15000,
+  });
 }
 
 test('导入并打开文档：原页立即渲染，右侧解析面板随后展示结构化内容', async ({ page }) => {
@@ -124,12 +124,19 @@ test('跳页到第 3 页：按页重新解析并展示列表、表格与图片�
 test('回到已解析页与重开文档：直接取回结果，不重新解析', async ({ page, context, request }) => {
   // Issue #5 调度会在后台补全整本：先等待全部页解析完成且落盘（并发 2 下
   // 转换提交数到 8 不代表完成，必须以进度快照 succeeded=8 为准），再验证复用。
-  await expect.poll(async () => {
-    const { documents } = await (await request.get(`${service.base}/api/documents`)).json();
-    const doc = documents.find((d) => d.name === 'sample-a.pdf');
-    const snap = await (await request.get(`${service.base}/api/documents/${doc.id}/parse/progress`)).json();
-    return snap.succeeded;
-  }, { timeout: 30000 }).toBe(8);
+  await expect
+    .poll(
+      async () => {
+        const { documents } = await (await request.get(`${service.base}/api/documents`)).json();
+        const doc = documents.find((d) => d.name === 'sample-a.pdf');
+        const snap = await (
+          await request.get(`${service.base}/api/documents/${doc.id}/parse/progress`)
+        ).json();
+        return snap.succeeded;
+      },
+      { timeout: 30000 },
+    )
+    .toBe(8);
   const callsAfterParse = mock.convertCalls();
 
   // 打开文档（恢复到上次阅读的第 3 页，已解析 → 只取回），再回到第 1 页。

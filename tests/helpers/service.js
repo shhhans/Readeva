@@ -2,26 +2,23 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { killProcessTree } from '../../scripts/lib/proc.mjs';
 
 const SERVER_ENTRY = path.resolve('server/index.js');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function launch(dataDir, port, host, extraEnv = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(
-      process.execPath,
-      [SERVER_ENTRY],
-      {
-        env: {
-          ...process.env,
-          READEVA_PORT: String(port),
-          READEVA_HOST: host,
-          READEVA_DATA_DIR: dataDir,
-          ...extraEnv,
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
+    const proc = spawn(process.execPath, [SERVER_ENTRY], {
+      env: {
+        ...process.env,
+        READEVA_PORT: String(port),
+        READEVA_HOST: host,
+        READEVA_DATA_DIR: dataDir,
+        ...extraEnv,
       },
-    );
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -80,31 +77,27 @@ export async function startService({ dataDir, port = 0, host = '127.0.0.1', env 
   }
 }
 
-export function stopService(service) {
-  return new Promise((resolve) => {
-    const proc = service?.proc;
-    if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
-      resolve();
-      return;
+export async function stopService(service) {
+  const proc = service?.proc;
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+    return;
+  }
+  const exited = new Promise((resolve) => proc.once('exit', () => resolve(true)));
+  if (proc.pid) {
+    await killProcessTree(proc.pid);
+  } else {
+    try {
+      proc.kill();
+    } catch {
+      /* 已退出 */
     }
-    let done = false;
-    const finish = () => {
-      if (!done) {
-        done = true;
-        resolve();
-      }
-    };
-    proc.once('exit', finish);
-    proc.kill();
-    setTimeout(() => {
-      if (!done) {
-        try {
-          proc.kill('SIGKILL');
-        } catch {
-          /* 已退出 */
-        }
-        finish();
-      }
-    }, 5000);
-  });
+  }
+  const ok = await Promise.race([exited, delay(5000).then(() => false)]);
+  if (!ok) {
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      /* 已退出 */
+    }
+  }
 }

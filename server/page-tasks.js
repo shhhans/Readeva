@@ -22,7 +22,7 @@ import { DoclingServiceError, PageExtractor } from './docling.js';
  *
  * 客户端会话与宽限期（Issue #6）：
  * - 客户端任何文档活动（阅读位置上报/进度轮询/状态轮询/解析请求等）刷新 lastSeen；
- * - 超过宽限期（READEVA_CLIENT_GRACE_MS / --client-grace-ms，默认 60s）无活动视为
+ * - 超过宽限期（READEVA_CLIENT_GRACE_MS / --client-grace-ms，默认 300s / 5 分钟）无活动视为
  *   客户端退出：完成已开始页（running 不取消、继续跑完并落盘）、清除尚未开始的任务
  *   （队列/置顶标记），处置幂等（重连/多次到期不误伤）；
  * - 重连（重新上报阅读位置）按当前阅读位置重新调度未完成页（复用本文件的重排规则），
@@ -40,7 +40,16 @@ import { DoclingServiceError, PageExtractor } from './docling.js';
  * - 首版每页仅保留当前解析结果（替换即覆盖，无历史版本）。
  */
 export class ParseTaskManager {
-  constructor({ store, adapter, library, translations = null, concurrency = 2, sweepDelayMs = 0, sweepPacingFactor = 0.5, clientGraceMs = 60000 }) {
+  constructor({
+    store,
+    adapter,
+    library,
+    translations = null,
+    concurrency = 2,
+    sweepDelayMs = 0,
+    sweepPacingFactor = 0.5,
+    clientGraceMs = 300000,
+  }) {
     this.store = store;
     this.adapter = adapter;
     this.library = library;
@@ -49,8 +58,7 @@ export class ParseTaskManager {
     const parsed = Number(concurrency);
     // 并发上限与解析服务能力匹配，默认 2（docling_service 线程池同步为 2），最小 1；
     // 本机 2GB pagefile 下 2 是稳妥上限。
-    this.concurrency =
-      Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1;
+    this.concurrency = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1;
     const sweep = Number(sweepDelayMs);
     // 背景派发节流固定覆盖值：>0 时使用固定间隔；0/未设置 = 动态 pacing（默认）。
     this.fixedSweepDelayMs = Number.isFinite(sweep) && sweep > 0 ? Math.floor(sweep) : 0;
@@ -448,10 +456,7 @@ export class ParseTaskManager {
     if (this.fixedSweepDelayMs > 0) return this.fixedSweepDelayMs;
     const estimate = this.estimateConversionMs();
     if (estimate === null) return 0;
-    return Math.min(
-      Math.max(Math.round(estimate * this.sweepPacingFactor), 0),
-      this.MAX_SWEEP_INTERVAL_MS,
-    );
+    return Math.min(Math.max(Math.round(estimate * this.sweepPacingFactor), 0), this.MAX_SWEEP_INTERVAL_MS);
   }
 
   /** 记录一次转换耗时（滚动样本，供动态 pacing 估计）。 */
@@ -625,9 +630,7 @@ export class ParseTaskManager {
       persisted = true;
     });
     if (!persisted) {
-      console.warn(
-        `parse result discarded: document deleted during parse (doc=${docId} page=${page})`,
-      );
+      console.warn(`parse result discarded: document deleted during parse (doc=${docId} page=${page})`);
     }
     return persisted;
   }
@@ -641,9 +644,7 @@ export class ParseTaskManager {
       persisted = true;
     });
     if (!persisted) {
-      console.warn(
-        `parse failure record discarded: document deleted (doc=${docId} page=${page})`,
-      );
+      console.warn(`parse failure record discarded: document deleted (doc=${docId} page=${page})`);
     }
     return persisted;
   }
@@ -693,9 +694,7 @@ export class ParseTaskManager {
         persisted = true;
       });
       if (!persisted) {
-        console.warn(
-          `reparse result discarded: document deleted during reparse (doc=${docId} page=${page})`,
-        );
+        console.warn(`reparse result discarded: document deleted during reparse (doc=${docId} page=${page})`);
       }
       this.reparseFailures.delete(`${docId}:${page}`);
       return result;

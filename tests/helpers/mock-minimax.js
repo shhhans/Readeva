@@ -69,7 +69,10 @@ export function startMockMinimax({
         // HTTP 200 + base_resp 业务错误（MiniMax 失败形态之一，如 status_code 1004）。
         res.end(
           JSON.stringify({
-            base_resp: { status_code: step.statusCode ?? 1004, status_msg: step.message ?? 'mock minimax business failure' },
+            base_resp: {
+              status_code: step.statusCode ?? 1004,
+              status_msg: step.message ?? 'mock minimax business failure',
+            },
           }),
         );
         return;

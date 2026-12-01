@@ -77,9 +77,9 @@ test('单页状态内联在内容列表：进行中带状态标记，完成后�
     await expect(page.locator('.parse-page-chip')).toHaveCount(0);
 
     // 完成后：状态条目为「已完成」，内容块按阅读顺序展示。
-    await expect(
-      page.locator('#parse-state .parse-entry[data-page-status="succeeded"]'),
-    ).toBeVisible({ timeout: 30000 });
+    await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
+      timeout: 30000,
+    });
     await expect(page.locator('#parse-state .parse-entry-badge')).toHaveText('已完成');
     await expect(page.locator('#parse-content h3')).toHaveText(
       'Sample A · Inflight Service Manual (fixture)',
@@ -119,9 +119,9 @@ test('失败原因与显式重试内联呈现：条目带状态徽标与重试�
     // 解除失败注入 → 点击内联重试 → 该页恢复成功并展示内容块。
     mock.setFailPages({});
     await failed.locator('.parse-entry-retry').click();
-    await expect(
-      page.locator('#parse-state .parse-entry[data-page-status="succeeded"]'),
-    ).toBeVisible({ timeout: 30000 });
+    await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
+      timeout: 30000,
+    });
     await expect(page.locator('#parse-content .parse-block').first()).toBeVisible();
   } finally {
     mock.setFailPages({});

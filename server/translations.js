@@ -86,7 +86,10 @@ export class TranslationStore {
     const chain = this.saveChains.get(file) ?? Promise.resolve();
     const next = chain.then(() => this._saveNow(file, docId, parseId, entry));
     // 链上错误不阻断后续保存（每条保存各自感知成败）。
-    this.saveChains.set(file, next.catch(() => {}));
+    this.saveChains.set(
+      file,
+      next.catch(() => {}),
+    );
     return next;
   }
 
@@ -99,9 +102,7 @@ export class TranslationStore {
       translations: {},
     };
     if (record.parseId !== parseId) {
-      throw new Error(
-        `translation record parseId mismatch: expected ${parseId}, found ${record.parseId}`,
-      );
+      throw new Error(`translation record parseId mismatch: expected ${parseId}, found ${record.parseId}`);
     }
     record.translations ??= {};
     record.translations[entry.id] = entry;
@@ -117,10 +118,11 @@ export class TranslationStore {
   remove(docId, parseId, sourceKey, targetLanguage) {
     const file = this.fileFor(docId, parseId);
     const chain = this.saveChains.get(file) ?? Promise.resolve();
-    const next = chain.then(() =>
-      this._removeNow(file, docId, parseId, sourceKey, targetLanguage),
+    const next = chain.then(() => this._removeNow(file, docId, parseId, sourceKey, targetLanguage));
+    this.saveChains.set(
+      file,
+      next.catch(() => {}),
     );
-    this.saveChains.set(file, next.catch(() => {}));
     return next;
   }
 
@@ -146,7 +148,10 @@ export class TranslationStore {
     const file = this.fileFor(docId, parseId);
     const chain = this.saveChains.get(file) ?? Promise.resolve();
     const next = chain.then(() => this._clearNow(file));
-    this.saveChains.set(file, next.catch(() => {}));
+    this.saveChains.set(
+      file,
+      next.catch(() => {}),
+    );
     return next;
   }
 

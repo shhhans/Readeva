@@ -81,7 +81,9 @@ export function resolveAttribution(manifest) {
   const name = typeof raw?.name === 'string' && raw.name.trim() ? raw.name.trim() : null;
   const dataSources =
     (typeof raw?.dataSources === 'string' && raw.dataSources.trim() && raw.dataSources.trim()) ||
-    (typeof manifest?.dataSources === 'string' && manifest.dataSources.trim() && manifest.dataSources.trim()) ||
+    (typeof manifest?.dataSources === 'string' &&
+      manifest.dataSources.trim() &&
+      manifest.dataSources.trim()) ||
     null;
   if (!name && !dataSources) return null;
   return {

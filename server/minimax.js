@@ -51,7 +51,35 @@ function systemPrompt(targetName) {
  * 翻译只取思考后的正文。没有思考段时原样返回。
  */
 function stripThinking(content) {
-  return String(content).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  return String(content)
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+}
+
+/**
+ * 上游错误响应脱敏：只从 JSON 结构化字段提取短错误消息，剥离控制字符与意外回显的密钥；
+ * 非 JSON 响应体（如代理 HTML 错误页）不直接回传原文。
+ */
+function sanitizeUpstreamError(bodyText, apiKey) {
+  if (!bodyText) return '';
+  let message = '';
+  try {
+    const parsed = JSON.parse(bodyText);
+    const candidate =
+      (typeof parsed?.error === 'string' && parsed.error) ||
+      (typeof parsed?.error?.message === 'string' && parsed.error.message) ||
+      (typeof parsed?.base_resp?.status_msg === 'string' && parsed.base_resp.status_msg) ||
+      (typeof parsed?.message === 'string' && parsed.message) ||
+      '';
+    message = candidate;
+  } catch {
+    return '';
+  }
+  if (!message) return '';
+  let safe = message.replace(/[\r\n\t]+/g, ' ').trim();
+  if (apiKey) safe = safe.split(apiKey).join('[redacted]');
+  safe = safe.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+  return safe.slice(0, 160);
 }
 
 /**
@@ -121,8 +149,9 @@ export class MiniMaxTranslator {
     }
     if (!response.ok) {
       const bodyText = await response.text().catch(() => '');
+      const detail = sanitizeUpstreamError(bodyText, this.apiKey);
       throw new MinimaxServiceError(
-        `minimax translate failed: HTTP ${response.status} ${bodyText.slice(0, 200)}`.trim(),
+        `minimax translate failed: HTTP ${response.status}${detail ? ` ${detail}` : ''}`,
         { status: response.status },
       );
     }

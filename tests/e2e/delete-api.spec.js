@@ -111,10 +111,7 @@ test.beforeAll(async () => {
   });
 
   // 导入源文件：书库外的临时副本（源 PDF 在导入时是复制到书库的，源文件本就不在书库内）。
-  sourceCopy = path.join(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'readeva-source-')),
-    'deleted-doc-source.pdf',
-  );
+  sourceCopy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'readeva-source-')), 'deleted-doc-source.pdf');
   fs.copyFileSync(FIXTURE_A, sourceCopy);
 
   const impA = await importPdf('deleted-doc.pdf', fs.readFileSync(sourceCopy));
@@ -228,9 +225,9 @@ test('确认删除：副本/页记录+索引/译文/阅读位置/元数据逐项
   expect(documentsOnDisk[docBId]).toBeTruthy();
 
   // 词典目录（非文档级）与其他文档目录不受影响（审查靶 2）。
-  expect(
-    fs.readFileSync(path.join(service.dataDir, 'dict', 'ecdict', 'ecdict.words.bin'), 'utf8'),
-  ).toBe('suite-marker');
+  expect(fs.readFileSync(path.join(service.dataDir, 'dict', 'ecdict', 'ecdict.words.bin'), 'utf8')).toBe(
+    'suite-marker',
+  );
   expect(fs.existsSync(docPaths(docBId).pdf)).toBe(true);
   expect(fs.existsSync(docPaths(docBId).parseDir)).toBe(true);
   expect(fs.existsSync(docPaths(docBId).progressFile)).toBe(true);
@@ -327,8 +324,7 @@ test('导入源文件保留：删除书库文档后源 PDF 原样保留（删除
 });
 
 test('运行中解析迟到不重建；未开始任务不再派发（页 1 成功/页 2 失败均被丢弃）', async () => {
-  docLateParseId = (await importPdf('late-parse.pdf', await makePdf('late-parse', 4)))
-    .body.document.id;
+  docLateParseId = (await importPdf('late-parse.pdf', await makePdf('late-parse', 4))).body.document.id;
   expect(docLateParseId).not.toBe(docId);
   expect(docLateParseId).not.toBe(docBId);
 
@@ -342,9 +338,7 @@ test('运行中解析迟到不重建；未开始任务不再派发（页 1 成�
   await fetch(apiUrl(docLateParseId, '/pages/2/parse'), { method: 'POST' });
   await fetch(apiUrl(docLateParseId, '/pages/3/parse'), { method: 'POST' });
   // 并发 2：页 1/2 运行中，页 3 排队（未开始）。
-  await expect
-    .poll(async () => docling.convertCalls() - convertsBefore, { timeout: 5000 })
-    .toBe(2);
+  await expect.poll(async () => docling.convertCalls() - convertsBefore, { timeout: 5000 }).toBe(2);
   const progressBefore = await j(apiUrl(docLateParseId, '/parse/progress'));
   expect(progressBefore.body.pages.find((p) => p.page === 1).status).toBe('running');
   expect(progressBefore.body.pages.find((p) => p.page === 2).status).toBe('running');
@@ -355,9 +349,7 @@ test('运行中解析迟到不重建；未开始任务不再派发（页 1 成�
   expect(del.status).toBe(200);
 
   // 等运行中两页完成（服务端已取回转换结果——之后断言才是「迟到返回后」的状态）。
-  await expect
-    .poll(async () => docling.resultCalls() - resultsBefore, { timeout: 10000 })
-    .toBe(2);
+  await expect.poll(async () => docling.resultCalls() - resultsBefore, { timeout: 10000 }).toBe(2);
 
   // 运行中结果迟到：不落盘、不建目录（成功与失败都不重建，验收 3）。
   expect(fs.existsSync(docPaths(docLateParseId).parseDir)).toBe(false);
@@ -375,9 +367,8 @@ test('运行中解析迟到不重建；未开始任务不再派发（页 1 成�
 });
 
 test('运行中翻译迟到不落盘：删除后返回 404，不写译文、不建目录', async () => {
-  docLateTranslateId = (
-    await importPdf('late-translate.pdf', await makePdf('late-translate', 2))
-  ).body.document.id;
+  docLateTranslateId = (await importPdf('late-translate.pdf', await makePdf('late-translate', 2))).body
+    .document.id;
   const parse = await parsePageAndWait(docLateTranslateId, 1);
 
   minimax.setDelay(800);

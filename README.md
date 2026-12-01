@@ -1,6 +1,6 @@
 # Readeva
 
-PDF 阅读工作台。当前交付 **Issue #9「重新解析并安全替换页面成果」**（父规格 [Issue #1](https://github.com/shhhans/Readeva/issues/1)，基于 Issue #2–#8 交付）：
+PDF 阅读工作台（父规格 [Issue #1](https://github.com/shhhans/Readeva/issues/1)，已交付 Issue #2–#11 核心能力）：
 
 - 书库导入：保存 PDF 副本，以**文件内容 SHA-256 摘要**作为文档身份（文档名不作为身份依据，相同内容不会重复入库）。
 - 原页阅读：使用 PDF.js 按原始排版渲染（文字、表格、图片布局与 PDF 原样一致），支持翻页、页码跳转、缩放。
@@ -15,7 +15,8 @@ PDF 阅读工作台。当前交付 **Issue #9「重新解析并安全替换页�
 - 阅读位置：变化后自动持久保存到服务，重启应用/服务后恢复上次阅读页与缩放。
 - 独立服务：Readeva 服务为独立进程（Node），关闭浏览器不会终止服务；**Docling 解析服务**也是独立进程（Python，本机用 conda 环境 `readeva` 运行），地址可配置。
 
-成果包导入导出等属于后续 Issue，不在当前范围。
+- **成果包导出与导入（Issue #10）**：书库视图支持导出单份文档的关联一致成果快照（已完成页解析、按 `parseId` 绑定的译文与阅读位置，不含 PDF），以及导入前的结构/内容身份校验与冲突三选一处理（覆盖、仅补缺、取消）。
+- **删除书库文档（Issue #11）**：书库视图确认后执行标记先行的有序删除（元数据、书库 PDF 副本、解析、译文、阅读位置），不触碰导入源文件，运行中任务返回不重建已删除成果。
 
 ## 环境要求
 
@@ -157,9 +158,9 @@ npm run fixtures
 
 固定 Docling 解析结果（DoclingDocument JSON 固定结果）位于 `tests/fixtures/docling/`，由 `tests/helpers/mock-docling.js` 以 docling-serve 兼容线协议返回。
 
-真实 Docling 接入验证（非自动化）：按「快速开始」启动 conda 环境 `readeva` 中的解析服务与 `--docling-url` 指向它的 Readeva 服务，手动导入目标 PDF 验证解析与展示；也可直接运行入库脚本 `node scripts/verify-real-docling.mjs`（它以环境内 python.exe 直连启动解析服务，退出时用 `taskkill /T /F` 杀整棵进程树并自证端口释放，无残留进程）。
+真实 Docling 接入验证（非自动化，需设置 `READEVA_VERIFY_PYTHON` 与 `READEVA_VERIFY_PDF`）：按「快速开始」启动 conda 环境 `readeva` 中的解析服务与 `--docling-url` 指向它的 Readeva 服务，手动导入目标 PDF 验证解析与展示；也可直接运行入库脚本 `node scripts/verify-real-docling.mjs`（退出时 `await taskkill /T /F` 杀整棵进程树、自证端口释放并清理临时目录）。
 
-真实 MiniMax 接入验证（非自动化，需 `MINIMAX_API_KEY` 已设置——中国站密钥）：`node scripts/verify-real-minimax.mjs`。脚本启动真实 Docling + Readeva 服务（默认中国站 `https://api.minimax.cn/v1`、模型固定 MiniMax-M3.1-Flash、密钥读环境变量），导入指定 PDF 解析代表页，真实翻译内容块与选文各一次、验证复用与重启恢复，再在浏览器中点击块翻译按钮走真实链路并截图（`.tmp/real-minimax-panel.png`）；退出时杀整棵进程树并自证端口释放。脚本不打印、不落盘密钥。
+真实 MiniMax 接入验证（非自动化，需设置 `MINIMAX_API_KEY`、`READEVA_VERIFY_PYTHON`、`READEVA_VERIFY_PDF`）：`node scripts/verify-real-minimax.mjs`。脚本启动真实 Docling + Readeva 服务（默认中国站 `https://api.minimax.cn/v1`、模型固定 MiniMax-M3.1-Flash、密钥读环境变量），导入指定 PDF 解析代表页，真实翻译内容块与选文各一次、验证复用与重启恢复，再在浏览器中点击块翻译按钮走真实链路并截图（`.tmp/real-minimax-panel.png`）；退出时杀整棵进程树、自证端口释放并清理临时目录。脚本不打印、不落盘密钥。
 
 测试说明与验收标准映射见 [docs/testing.md](docs/testing.md)。
 
@@ -168,10 +169,10 @@ npm run fixtures
 - `server/` —— 独立服务进程（Node/Express）：书库 API（导入、列表、文件、阅读位置）+ **页解析 API（请求/状态/结果、阅读页优先级更新、整本进度、客户端会话状态，Docling 服务适配层与调度器）** + **ECDICT 离线词典查询 API（`server/dictionary.js`：内存索引二分 + 词条文件切片，纯本地不访问网络）** + **翻译 API（`server/minimax.js` MiniMax 中国站适配层 + `server/translations.js` 译文存储：按文档+parseId+来源+目标语言键控，事务式保存与复用）** + 托管静态前端 + PDF.js 资源。接口契约不依赖客户端与服务共享文件路径（上传字节流、按 URL 取回文件、解析发送单页字节流）。
 - `docling_service/` —— 独立 Docling 解析服务（Python/FastAPI，本机 conda 环境 `readeva`）：包装 docling 库，实现 docling-serve 兼容线协议（异步提交/状态轮询/结果获取），无状态，可被远端 docling-serve 或其他兼容服务替换。
 - `web/` —— 浏览器应用（原生 ES Modules + PDF.js）：书库视图、阅读视图（原页 + 右侧解析面板 + bbox 覆盖层双向联动 + 面板头部整本进度静态文本（事件更新 + 阅读期间 8s 慢刷新） + 内容列表内联的单页状态（含**重新解析入口**与重解析状态/失败反馈） + **区域树与行级文字单元（Issue #35：区域节点简洁类别、置信度在详情；正文/表格逐行文字单元；furniture 默认折叠；未归属文字垫后；原页区域框+文字框双层定位）** + **选词工具条与词典结果卡片（`web/dictionary.js`）** + **块翻译按钮与译文展示（`web/translator.js`，同页解析身份变化时自动清空旧译文卡片）**）、阅读位置自动保存/恢复、解析状态与结构化内容展示；旧版解析成果（无布局数据）回退块列表展示并提示可重新解析。
-- 后续任务（成果包导入导出等）将在同一服务进程内扩展端点。
+- 后续功能扩展将在同一服务进程内演进端点。
 
 详见 [docs/architecture.md](docs/architecture.md)。
 
 ## CI
 
-`.github/workflows/ci.yml` 在 `windows-latest` 上执行 `npm ci` → 安装 Chromium → `npm test`。
+`.github/workflows/ci.yml` 先在 `ubuntu-latest` 执行快速静态与单测检查（`npm run check` + Python `ruff` / `py_compile` / `unittest`），通过后在 `windows-latest` 上执行 `npm ci` → 安装 Chromium → `npm test`。

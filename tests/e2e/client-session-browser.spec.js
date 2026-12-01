@@ -61,7 +61,11 @@ function docIdOf(page) {
   return new URL(page.url()).hash.split('/').pop();
 }
 
-test('浏览器关闭后服务继续运行；宽限期到期清除未开始任务；重连取回成果并重新调度', async ({ page, context, request }) => {
+test('浏览器关闭后服务继续运行；宽限期到期清除未开始任务；重连取回成果并重新调度', async ({
+  page,
+  context,
+  request,
+}) => {
   test.setTimeout(120_000);
 
   // 打开文档：第 1 页开始解析（并发 1），2-4 排队；关闭浏览器页面。

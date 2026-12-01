@@ -31,7 +31,17 @@ const EXCHANGE_LABELS = {
 };
 
 /** 词性占比（pos 形如 n:8/v:2）→ 「名 8% · 动 2%」。 */
-const POS_LABELS = { n: '名', v: '动', a: '形', adv: '副', prep: '介', conj: '连', pron: '代', num: '数', int: '感叹' };
+const POS_LABELS = {
+  n: '名',
+  v: '动',
+  a: '形',
+  adv: '副',
+  prep: '介',
+  conj: '连',
+  pron: '代',
+  num: '数',
+  int: '感叹',
+};
 
 /**
  * 无归因信息时的静态页脚文案（词典未准备/查询失败时降级到它）。
@@ -199,12 +209,7 @@ export class WordLookup {
   }
 
   showCard() {
-    for (const el of [
-      this.el.status,
-      this.el.translation,
-      this.el.definition,
-      this.el.meta,
-    ]) {
+    for (const el of [this.el.status, this.el.translation, this.el.definition, this.el.meta]) {
       el.hidden = true;
     }
     this.el.word.textContent = '';
@@ -328,7 +333,9 @@ export class WordLookup {
     if (err?.status === 404) {
       this.setStatus(`词典未收录「${truncateForDisplay(word)}」`);
     } else if (err?.status === 503) {
-      this.setStatus('离线词典数据未准备：请先按 README「词典数据准备」下载 ECDICT 数据并运行构建命令，然后重启服务。');
+      this.setStatus(
+        '离线词典数据未准备：请先按 README「词典数据准备」下载 ECDICT 数据并运行构建命令，然后重启服务。',
+      );
     } else {
       this.setStatus(`查询失败：${err?.message ?? '未知错误'}`);
     }

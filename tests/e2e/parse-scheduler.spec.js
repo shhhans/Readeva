@@ -57,13 +57,9 @@ async function getProgress(request, docId) {
 }
 
 /** mock 记录的真实单页提交顺序（审查靶子 8：断言看实际请求顺序）。 */
-const convertSeq = () =>
-  mock.requests.filter((r) => r.kind === 'convert').map((r) => r.filename);
+const convertSeq = () => mock.requests.filter((r) => r.kind === 'convert').map((r) => r.filename);
 
-const waitFor = (fn, timeout = 20000) =>
-  expect.poll(fn, { timeout, intervals: [100, 200, 500] });
-
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const waitFor = (fn, timeout = 20000) => expect.poll(fn, { timeout, intervals: [100, 200, 500] });
 
 test('阅读位置更新：当前页立即解析，后续页优先排队，前置页降级', async ({ request }) => {
   await setup();
@@ -78,7 +74,11 @@ test('阅读位置更新：当前页立即解析，后续页优先排队，前�
   expect(progress).toMatchObject({ total: 8, succeeded: 0, failed: 0 });
   expect(progress.pages[2]).toMatchObject({ page: 3, status: 'running' });
   expect(progress.pages.slice(3).map((p) => p.status)).toEqual([
-    'queued', 'queued', 'queued', 'queued', 'queued',
+    'queued',
+    'queued',
+    'queued',
+    'queued',
+    'queued',
   ]);
   expect(progress.pages.slice(3).map((p) => p.page)).toEqual([4, 5, 6, 7, 8]);
   expect(progress.pages.slice(3).map((p) => p.queuePosition)).toEqual([0, 1, 2, 3, 4]);
@@ -179,9 +179,7 @@ test('失败页不阻塞队列：其他页继续处理，失败原因可查询�
   expect(mock.convertCalls()).toBe(calls);
 
   // 单页状态端点同样可见失败原因。
-  const status = await (
-    await request.get(`${service.base}/api/documents/${doc.id}/pages/4/parse`)
-  ).json();
+  const status = await (await request.get(`${service.base}/api/documents/${doc.id}/pages/4/parse`)).json();
   expect(status).toMatchObject({ page: 4, status: 'failed' });
   expect(status.error).toContain('mock page 4 conversion failed');
 });
@@ -264,7 +262,9 @@ test('显式请求置顶不被随后的阅读位置重排降级（pinned）', as
   ]);
 });
 
-test('并发 2：两页同时转换（并行 in-flight），其余排队——同时验证开局双槽同步填充（无样本不 pacing）', async ({ request }) => {
+test('并发 2：两页同时转换（并行 in-flight），其余排队——同时验证开局双槽同步填充（无样本不 pacing）', async ({
+  request,
+}) => {
   await setup({ mockOptions: { convertDelayMs: 250 }, env: { READEVA_PARSE_CONCURRENCY: '2' } });
   const doc = await importFixtureA(request);
 
@@ -329,7 +329,9 @@ test('并发上限钳制：非法值回落 1，更高配置生效', async ({ req
   expect(progress.pages.slice(0, 3).every((p) => p.status === 'running')).toBe(true);
 });
 
-test('扫全节流 READEVA_PARSE_SWEEP_DELAY_MS：固定间隔覆盖动态 pacing（开局填充后生效）', async ({ request }) => {
+test('扫全节流 READEVA_PARSE_SWEEP_DELAY_MS：固定间隔覆盖动态 pacing（开局填充后生效）', async ({
+  request,
+}) => {
   await setup({ env: { READEVA_PARSE_CONCURRENCY: '2', READEVA_PARSE_SWEEP_DELAY_MS: '400' } });
   const doc = await importFixtureA(request);
 
@@ -401,9 +403,7 @@ test('动态 pacing：背景派发间隔随最近转换耗时缩放（慢页大�
   // 阈值改用相对倍数 + 放宽下限：CI 负载下绝对毫秒数会飘，但「慢页间隔显著大于
   // 快页间隔」这一定性关系稳定。
   // 慢相间隔 ≈ 慢页转换耗时 × 0.5（≈375ms），快相间隔 ≈ 快页耗时 × 0.5（≈15-45ms）。
-  expect(slowGap, `慢相 p3→p4 间隔 ${slowGap}ms 应 > 150（慢页估计 × 0.5 的放宽下限）`).toBeGreaterThan(
-    150,
-  );
+  expect(slowGap, `慢相 p3→p4 间隔 ${slowGap}ms 应 > 150（慢页估计 × 0.5 的放宽下限）`).toBeGreaterThan(150);
   expect(
     fastGap,
     `快相 p5→p6 间隔 ${fastGap}ms 应 < 慢相的一半（${slowGap}ms ÷ 2）：快页估计收敛`,
@@ -411,7 +411,9 @@ test('动态 pacing：背景派发间隔随最近转换耗时缩放（慢页大�
   expect(slowGap).toBeGreaterThan(fastGap);
 });
 
-test('B1 规模回归：进度/重排接口走轻量状态索引，不逐轮全量读盘（210 页 × ~600KB 记录）', async ({ request }) => {
+test('B1 规模回归：进度/重排接口走轻量状态索引，不逐轮全量读盘（210 页 × ~600KB 记录）', async ({
+  request,
+}) => {
   await setup();
   // 生成 210 页 PDF 并导入。
   const pdf = await PDFDocument.create();
@@ -541,14 +543,11 @@ test('阅读位置与进度接口的参数校验与降级', async ({ request }) 
     expect(res.status()).toBe(400);
     expect((await res.json()).error).toBeTruthy();
   }
-  const missing = await request.put(
-    `${service.base}/api/documents/${'0'.repeat(64)}/reading-position`,
-    { data: { page: 1 } },
-  );
+  const missing = await request.put(`${service.base}/api/documents/${'0'.repeat(64)}/reading-position`, {
+    data: { page: 1 },
+  });
   expect(missing.status()).toBe(404);
-  const missingProgress = await request.get(
-    `${service.base}/api/documents/${'0'.repeat(64)}/parse/progress`,
-  );
+  const missingProgress = await request.get(`${service.base}/api/documents/${'0'.repeat(64)}/parse/progress`);
   expect(missingProgress.status()).toBe(404);
 });
 
@@ -593,7 +592,9 @@ test('未配置解析服务：阅读位置更新降级不调度，进度接口�
   expect(snap.succeeded).toBe(0);
 });
 
-test('pacing 按文档分桶：A 的固定间隔不挡 B 的派发（跨文档轮转后 B 按自己的节奏推进）', async ({ request }) => {
+test('pacing 按文档分桶：A 的固定间隔不挡 B 的派发（跨文档轮转后 B 按自己的节奏推进）', async ({
+  request,
+}) => {
   // 固定 800ms 间隔 + 快页（~200ms）：背景派发必然受间隔约束；A 的间隔不得拖住 B。
   await setup({
     mockOptions: { convertDelayMs: 100 },
@@ -617,9 +618,7 @@ test('pacing 按文档分桶：A 的固定间隔不挡 B 的派发（跨文档�
 
   // 按单页字节 sha256 把 mock 提交记录映射回 (文档, 页码)。
   const shaMap = await buildPageShaMap();
-  const seq = mock.requests
-    .filter((r) => r.kind === 'convert')
-    .map((r) => shaMap[r.sha256] ?? r.filename);
+  const seq = mock.requests.filter((r) => r.kind === 'convert').map((r) => shaMap[r.sha256] ?? r.filename);
   const at = (label) =>
     Date.parse(mock.requests.find((r) => r.kind === 'convert' && shaMap[r.sha256] === label).at);
 
@@ -668,9 +667,7 @@ test('不节流档：pacing 系数 0 关闭动态间隔，背景派发不被任�
   await waitFor(async () => (await getProgress(request, doc.id)).succeeded).toBe(8);
   // 第 3、4 次提交（两个并发槽各自的第二个背景页）：系数 0 → 槽释放即派发，
   // 间隔 ≈ 并行页完成时间差（<150ms）；默认 0.5 系数下该间隔 ≈ 转换耗时×0.5（≥350ms）。
-  const ats = mock.requests
-    .filter((r) => r.kind === 'convert')
-    .map((r) => Date.parse(r.at));
+  const ats = mock.requests.filter((r) => r.kind === 'convert').map((r) => Date.parse(r.at));
   const gap = ats[3] - ats[2];
   expect(gap, `第 3→4 次提交间隔 ${gap}ms 应 < 150（系数 0：无 pacing 等待）`).toBeLessThan(150);
   expect(mock.convertCalls()).toBe(8);

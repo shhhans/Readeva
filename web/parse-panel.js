@@ -133,8 +133,7 @@ export class ParsePanel {
       reparseButton.type = 'button';
       reparseButton.className = 'parse-entry-reparse';
       reparseButton.textContent = '重新解析';
-      reparseButton.title =
-        '重新解析此页：新结果成功后替换当前解析并清除其绑定译文；失败保留原成果';
+      reparseButton.title = '重新解析此页：新结果成功后替换当前解析并清除其绑定译文；失败保留原成果';
       reparseButton.addEventListener('click', () => {
         this.startReparse().catch(() => {});
       });
@@ -150,13 +149,9 @@ export class ParsePanel {
       case 'idle':
         return `第 ${page} 页尚未开始解析`;
       case 'queued':
-        return reparse
-          ? `第 ${page} 页重新解析排队中…`
-          : `第 ${page} 页排队等待解析…`;
+        return reparse ? `第 ${page} 页重新解析排队中…` : `第 ${page} 页排队等待解析…`;
       case 'running':
-        return reparse
-          ? `第 ${page} 页正在重新解析…`
-          : `第 ${page} 页正在解析…`;
+        return reparse ? `第 ${page} 页正在重新解析…` : `第 ${page} 页正在解析…`;
       case 'succeeded':
         return `第 ${page} 页解析完成`;
       case 'failed':
@@ -389,7 +384,7 @@ export class ParsePanel {
     let status;
     try {
       status = await fetchParseStatus(docId, page);
-    } catch (err) {
+    } catch {
       // 服务可能正在重启（如测试中）：任务丢失后状态回到 idle，重新发起。
       if (generation !== this.generation) return;
       this.schedulePoll(generation);
@@ -862,7 +857,12 @@ export class ParsePanel {
     }
     wrapper.append(inner);
     // 内容块翻译入口（Issue #8）：标题/段落/列表/表格可整块翻译；图片无文本不提供。
-    if (block.kind === 'heading' || block.kind === 'paragraph' || block.kind === 'list' || block.kind === 'table') {
+    if (
+      block.kind === 'heading' ||
+      block.kind === 'paragraph' ||
+      block.kind === 'list' ||
+      block.kind === 'table'
+    ) {
       const translate = document.createElement('button');
       translate.type = 'button';
       translate.className = 'block-translate-button';
