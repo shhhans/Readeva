@@ -42,6 +42,7 @@ from __future__ import annotations
 import io
 import threading
 import uuid
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated
 
@@ -84,10 +85,30 @@ _PIPELINE_OPTIONS.images_scale = 2.0
 # 这里以组合包装的方式在后处理模型入口先快照原始 clusters（按 ConversionResult
 # 实例 id 归档，转换结束后取出），再委托原始后处理模型；pipeline 与转换结果
 # 之间通过实例 id 关联（线程池下同一转换的各阶段共享同一 conv_res 对象）。
+#
+# 条目生命周期（B1）：每条目额外持有 conv_res 的弱引用，弱引用回调在对象回收
+# 时同步弹出条目——转换失败（convert() 抛 ConversionError，result 保持 None）
+# 或提前回收的路径上条目也会收敛，模块表不会无限增长。读/写两侧均校验弱引用
+# 是否仍指向同一 conv_res，防止对象回收后 id 复用导致陈旧快照被误读。
+# 注：docling ConversionResult 是 pydantic 模型，实测支持弱引用但不可哈希，
+# 故不能用 WeakKeyDictionary 直接以对象作键；采用「id 键 + 弱引用回收回调 + 身份校验」。
 # ---------------------------------------------------------------------------
 
-_RAW_LAYOUT_BY_RESULT: dict[int, dict[int, list[dict]]] = {}
+_RAW_LAYOUT_BY_RESULT: dict[int, tuple[weakref.ref, dict[int, list[dict]]]] = {}
 _RAW_LAYOUT_LOCK = threading.Lock()
+
+
+def _evict_raw_layout_snapshot(result_id: int):
+    """构造 conv_res 回收时的条目清理回调（B1：异常/提前回收路径也收敛）。"""
+
+    def _evict(_ref) -> None:
+        # 不加 _RAW_LAYOUT_LOCK：回调可能在任意线程持锁期间的对象回收点触发，
+        # 而 threading.Lock 不可重入，取锁会死锁。dict.pop 单操作在 GIL 下原子，
+        # 且回调仅在 conv_res 死亡后触发——死亡 id 不会再有写入者/读者（读者均
+        # 持有活对象引用），无竞态窗口。
+        _RAW_LAYOUT_BY_RESULT.pop(result_id, None)
+
+    return _evict
 
 
 def _bbox_json(bbox) -> dict:
@@ -113,15 +134,27 @@ def _cluster_json(cluster, page_no: int) -> dict:
 
 
 def _snapshot_raw_layout(conv_res, pages) -> None:
+    pending: list[tuple[int, list[dict]]] = []
     for page in pages:
         prediction = page.predictions.layout
         if prediction is None or not prediction.clusters:
             continue
-        with _RAW_LAYOUT_LOCK:
-            by_page = _RAW_LAYOUT_BY_RESULT.setdefault(id(conv_res), {})
-            by_page[page.page_no] = [
-                _cluster_json(cluster, page.page_no) for cluster in prediction.clusters
-            ]
+        pending.append(
+            (
+                page.page_no,
+                [_cluster_json(cluster, page.page_no) for cluster in prediction.clusters],
+            )
+        )
+    if not pending:
+        return
+    with _RAW_LAYOUT_LOCK:
+        entry = _RAW_LAYOUT_BY_RESULT.get(id(conv_res))
+        if entry is None or entry[0]() is not conv_res:
+            # 首次写入或陈旧条目（同 id 曾被已回收对象占用）：换新条目并绑定弱引用回调。
+            entry = (weakref.ref(conv_res, _evict_raw_layout_snapshot(id(conv_res))), {})
+            _RAW_LAYOUT_BY_RESULT[id(conv_res)] = entry
+        for page_no, clusters in pending:
+            entry[1][page_no] = clusters
 
 
 class _RawLayoutCapture:
@@ -316,7 +349,9 @@ def _item_cluster_mapping(json_doc: dict, final, page_heights) -> list[dict]:
 def _layout_extension(result, json_doc: dict) -> dict:
     """构造 readeva_layout：原始区域 + 行级文字单元 + 条目归属映射。"""
     with _RAW_LAYOUT_LOCK:
-        raw_by_page = _RAW_LAYOUT_BY_RESULT.pop(id(result), None)
+        entry = _RAW_LAYOUT_BY_RESULT.pop(id(result), None)
+    # 弱引用仍指向同一 result 才可信：防对象回收后 id 复用误读陈旧快照（B1）。
+    raw_by_page = entry[1] if entry is not None and entry[0]() is result else None
     raw_by_page = raw_by_page or {}
     regions: list[dict] = []
     for page in sorted(raw_by_page.keys()):
