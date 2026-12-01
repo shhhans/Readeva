@@ -62,6 +62,17 @@ const convertSeq = () => mock.requests.filter((r) => r.kind === 'convert').map((
 
 const waitFor = (fn, timeout = 20000) => expect.poll(fn, { timeout, intervals: [100, 200, 500] });
 
+/** 端口 8s 内未释放 → 显式失败，不静默继续/以 `aborted` 误导（Issue #41 第 11 项）。 */
+async function expectPortReleased(stopped) {
+  const started = Date.now();
+  const released = await waitPortReleased(Number(stopped.port), '/api/health');
+  if (!released) {
+    throw new Error(
+      `端口 ${stopped.port} 在 ${Date.now() - started}ms 内仍未释放（waitPortReleased 上限 8000ms）`,
+    );
+  }
+}
+
 test('阅读位置更新：当前页立即解析，后续页优先排队，前置页降级', async ({ request }) => {
   await setup();
   const doc = await importFixtureA(request);
@@ -309,40 +320,61 @@ test('并发 2 跳页插队：任一槽释放即开始，排在阅读顺序之�
 });
 
 test('并发上限钳制：非法值回落 1，更高配置生效', async ({ playwright }) => {
-  // 本用例在同一测试内多次杀树/重启服务。CI runner 高负载下曾出现紧随重启的
-  // 请求以 `Error: aborted` 失败（socket 在响应中被销毁，PR #38 CI run
-  // 46649665256）：旧 request 上下文可能持有指向已死服务的池化连接，且被杀
-  // 服务的端口/进程状态可能有残留。加固：每轮换新 request 上下文（不复用死连接），
-  // 重启前等待端口释放；均不改断言语义，健康路径上额外开销可忽略。
+  // 本用例在同一测试内多次杀树/重启服务。CI 上曾报 `Error: aborted`，根因不在用例
+  // 请求本身：服务被树杀时其发往 mock 的转换上传仍在途，mock（与测试同进程）的请求
+  // 体读取抛 `Error: aborted`，成为 worker 进程未处理 rejection，被 Playwright 归因
+  // 到当前用例（main run 46693132195；已在 mock-docling.js 捕获修复）。此处保留
+  // PR #38 的两道加固并补齐 Issue #41 第 11/12 项：每轮换新 request 上下文（不复用
+  // 指向已杀服务的池化连接）、重启前等待端口释放并显式校验返回值（不静默继续）、
+  // 断言失败路径同样释放上下文。均不改断言语义，健康路径上额外开销可忽略。
+  // 注：playwright.request.newContext() 创建的独立上下文不继承 playwright.config.js
+  // `use` 段（trace/viewport 等）——纯 API 请求无需这些能力，属已知差异，不在本次处理。
   let req = await playwright.request.newContext();
-  for (const concurrency of ['0', 'abc']) {
-    await setup({ env: { READEVA_PARSE_CONCURRENCY: concurrency } });
-    const doc = await importFixtureA(req);
-    const progress = (await (await putReadingPosition(req, doc.id, 1)).json()).progress;
-    expect(progress.running).toBe(1);
-    expect(progress.pages[0].status).toBe('running');
-    expect(progress.pages[1].status).toBe('queued');
-    await stopService(service);
-    await waitPortReleased(Number(service.port), '/api/health');
-    await mock.close();
-    service = undefined;
-    mock = undefined;
-    await req.dispose();
-    req = await playwright.request.newContext();
-  }
+  const disposeReq = async () => {
+    const ctx = req;
+    req = undefined;
+    if (ctx) await ctx.dispose();
+  };
+  try {
+    for (const concurrency of ['0', 'abc']) {
+      try {
+        await setup({ env: { READEVA_PARSE_CONCURRENCY: concurrency } });
+        const doc = await importFixtureA(req);
+        const progress = (await (await putReadingPosition(req, doc.id, 1)).json()).progress;
+        expect(progress.running).toBe(1);
+        expect(progress.pages[0].status).toBe('running');
+        expect(progress.pages[1].status).toBe('queued');
+        await stopService(service);
+        await expectPortReleased(service);
+        await mock.close();
+        service = undefined;
+        mock = undefined;
+      } finally {
+        // 断言失败路径也释放本轮上下文；残留服务/mock 由 afterEach 兜底清理。
+        await disposeReq();
+      }
+      req = await playwright.request.newContext(); // 健康路径：每轮换新上下文
+    }
 
-  // 更高配置生效：并发 3 → 三页同时 running。
-  await setup({ env: { READEVA_PARSE_CONCURRENCY: '3' } });
-  const doc = await importFixtureA(req);
-  const progress = (await (await putReadingPosition(req, doc.id, 1)).json()).progress;
-  expect(progress.running).toBe(3);
-  expect(progress.pages.slice(0, 3).every((p) => p.status === 'running')).toBe(true);
-  await stopService(service);
-  await waitPortReleased(Number(service.port), '/api/health');
-  await mock.close();
-  service = undefined;
-  mock = undefined;
-  await req.dispose();
+    // 更高配置生效：并发 3 → 三页同时 running。
+    try {
+      await setup({ env: { READEVA_PARSE_CONCURRENCY: '3' } });
+      const doc = await importFixtureA(req);
+      const progress = (await (await putReadingPosition(req, doc.id, 1)).json()).progress;
+      expect(progress.running).toBe(3);
+      expect(progress.pages.slice(0, 3).every((p) => p.status === 'running')).toBe(true);
+      await stopService(service);
+      await expectPortReleased(service);
+      await mock.close();
+      service = undefined;
+      mock = undefined;
+    } finally {
+      await disposeReq();
+    }
+  } finally {
+    // 外层兜底：任何未及内层 finally 的失败路径也保证释放。
+    await disposeReq();
+  }
 });
 
 test('扫全节流 READEVA_PARSE_SWEEP_DELAY_MS：固定间隔覆盖动态 pacing（开局填充后生效）', async ({
