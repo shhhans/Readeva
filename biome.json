@@ -7,12 +7,17 @@
   },
   "files": {
     "includes": [
-      "server/**/*.js",
-      "web/**/*.js",
-      "scripts/**/*.mjs",
-      "tests/**/*.js",
-      "playwright.config.js",
-      "!tests/fixtures"
+      "**/*.js",
+      "**/*.mjs",
+      "**/*.cjs",
+      "!!**/node_modules",
+      "!!**/tmp",
+      "!!**/.tmp",
+      "!!**/data",
+      "!!**/fixtures",
+      "!!**/test-results",
+      "!!**/playwright-report",
+      "!!**/.git"
     ]
   },
   "assist": {
