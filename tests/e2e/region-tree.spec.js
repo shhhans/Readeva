@@ -97,9 +97,9 @@ async function dblclickPanelWord(page, word) {
 async function openReader(page) {
   await page.goto(`${service.base}/#/read/${docId}`);
   await expect(page.locator('#viewer')).toHaveAttribute('data-page', '1');
-  await expect(
-    page.locator('#parse-state .parse-entry[data-page-status="succeeded"]'),
-  ).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
+    timeout: 15000,
+  });
   // 第一个 .parse-region 在默认折叠的 furniture 组内（隐藏），等待可见的正文区域。
   await expect(page.locator('.parse-region:not(.parse-region-furniture)').first()).toBeVisible();
 }
@@ -161,9 +161,7 @@ test('区域树按阅读顺序组织：正文/表格逐行文字单元，置信�
   await expect(page.locator('.parse-region[data-region-id="r3"] .region-label')).toHaveText('表格');
   await expect(page.locator('.parse-region[data-region-id="r4"] .region-label')).toHaveText('图片');
   // 区域头不含正文文字（文字只在行级单元里展示一次）。
-  const r1Head = await page.locator(
-    '.parse-region[data-region-id="r1"] .region-head',
-  ).textContent();
+  const r1Head = await page.locator('.parse-region[data-region-id="r1"] .region-head').textContent();
   expect(r1Head).not.toContain('The reader organizes');
 
   // 置信度等识别信息置于详情（默认收起，展开可见）。
@@ -203,10 +201,12 @@ test('区域树按阅读顺序组织：正文/表格逐行文字单元，置信�
   const unassigned = page.locator('.parse-unassigned');
   await expect(unassigned).toBeVisible();
   await expect(unassigned.locator('.parse-text-unit')).toHaveCount(1);
-  await expect(unassigned.locator('.parse-text-unit').first()).toHaveText(/Stray text without any region assignment/);
+  await expect(unassigned.locator('.parse-text-unit').first()).toHaveText(
+    /Stray text without any region assignment/,
+  );
   // 未归属文字组是内容列表最后一个分组（其后的内容块仅限未归属区域映射的块）。
-  const lastIsUnassigned = await page.evaluate(
-    () => document.getElementById('parse-blocks').lastElementChild.classList.contains('parse-unassigned'),
+  const lastIsUnassigned = await page.evaluate(() =>
+    document.getElementById('parse-blocks').lastElementChild.classList.contains('parse-unassigned'),
   );
   expect(lastIsUnassigned).toBe(true);
 
@@ -231,7 +231,9 @@ test('furniture 默认折叠，展开后可查看与定位（页脚区域与文�
   await expect(footerRegion).toBeVisible();
   await expect(footerRegion.locator('.region-label')).toHaveText('页脚');
   await expect(footerRegion.locator('.parse-text-unit')).toHaveCount(1);
-  await expect(footerRegion.locator('.parse-text-unit')).toContainText('verify identity of furniture content');
+  await expect(footerRegion.locator('.parse-text-unit')).toContainText(
+    'verify identity of furniture content',
+  );
 
   // 展开后可定位：点击页脚文字单元 → 原页文字框选中并进入视口。
   const unitId = await unitIdByText(page, 'r5', 'verify identity');
@@ -239,9 +241,7 @@ test('furniture 默认折叠，展开后可查看与定位（页脚区域与文�
   const footerBox = page.locator(`.page-text-box[data-text-unit-id="${unitId}"]`);
   await expect(footerBox).toHaveClass(/active/);
   await expect(footerBox).toBeInViewport();
-  await expect(
-    page.locator(`.parse-text-unit[data-text-unit-id="${unitId}"]`),
-  ).toHaveClass(/active/);
+  await expect(page.locator(`.parse-text-unit[data-text-unit-id="${unitId}"]`)).toHaveClass(/active/);
 
   // 再次点击收起。
   await page.locator('.parse-furniture .layer-toggle').click();
@@ -270,9 +270,7 @@ test('原页双层框：命中文字优先，区域边框仍可定位区域整�
   const line1Box = page.locator(`.page-text-box[data-text-unit-id="${line1Id}"]`);
   await line1Box.click();
   await expect(line1Box).toHaveClass(/active/);
-  await expect(
-    page.locator(`.parse-text-unit[data-text-unit-id="${line1Id}"]`),
-  ).toHaveClass(/active/);
+  await expect(page.locator(`.parse-text-unit[data-text-unit-id="${line1Id}"]`)).toHaveClass(/active/);
   await expect(page.locator('.parse-region[data-region-id="r2"]')).not.toHaveClass(/active/);
   await expect(page.locator('.page-region-box.active')).toHaveCount(0);
 
@@ -286,9 +284,7 @@ test('原页双层框：命中文字优先，区域边框仍可定位区域整�
   await expect(regionBox).toHaveClass(/active/);
   await expect(page.locator('.parse-region[data-region-id="r2"]')).toHaveClass(/active/);
   // 选中态独占：上一个选中的文字单元被清除。
-  await expect(
-    page.locator(`.parse-text-unit[data-text-unit-id="${line1Id}"]`),
-  ).not.toHaveClass(/active/);
+  await expect(page.locator(`.parse-text-unit[data-text-unit-id="${line1Id}"]`)).not.toHaveClass(/active/);
   await expect(line1Box).not.toHaveClass(/active/);
 
   // 右侧区域节点仍可定位区域整体（点击区域节点标签 → 区域框选中进入视口）。
@@ -329,9 +325,7 @@ test('悬浮仅高亮，点击才滚动另一侧至对应对象', async ({ page 
   // 悬浮原页在视口内的覆盖框（区域边框带，文字框未覆盖处）：右侧对应节点高亮，右侧列表不滚动。
   const r0Box = page.locator('.page-region-box[data-region-id="r0"]');
   await expect(r0Box).toBeInViewport();
-  const scrollTopBefore = await page
-    .locator('#parse-content')
-    .evaluate((el) => el.scrollTop);
+  const scrollTopBefore = await page.locator('#parse-content').evaluate((el) => el.scrollTop);
   // 文字层在区域层之上（命中文字优先）：区域框中心被文字框覆盖，悬浮取边框带。
   await r0Box.hover({ position: { x: 3, y: 3 } });
   await expect(r0Box).toHaveClass(/hot/);
@@ -352,25 +346,44 @@ test('悬浮仅高亮，点击才滚动另一侧至对应对象', async ({ page 
 
 test('缩放后区域框（原始 bbox）与文字框（行 bbox）按当前缩放重算，BOTTOMLEFT 翻转正确', async ({ page }) => {
   await openReader(page);
-  const zoomOf = async () =>
-    Number(await page.locator('#viewer').getAttribute('data-zoom'));
+  const zoomOf = async () => Number(await page.locator('#viewer').getAttribute('data-zoom'));
 
   // 任意起始缩放：区域框用 Heron 原始 bbox（与条目 prov 不同——后处理不覆盖原始框）；
   // 文字框用行级 bbox；BOTTOMLEFT 单元格按页面点高度翻转（t=536.89 → top=305，高 40）。
   const zoom1 = await zoomOf();
   await expectBoxAt(page, '.page-region-box[data-region-id="r1"]', { l: 52, t: 85, r: 545, b: 155 }, zoom1);
   const line1Id = await unitIdByText(page, 'r1', 'The reader organizes');
-  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${line1Id}"]`, { l: 56, t: 90, r: 540, b: 115 }, zoom1);
+  await expectBoxAt(
+    page,
+    `.page-text-box[data-text-unit-id="${line1Id}"]`,
+    { l: 56, t: 90, r: 540, b: 115 },
+    zoom1,
+  );
   const headerId = await unitIdByText(page, 'r3', 'Header A');
-  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${headerId}"]`, { l: 60, t: 305, r: 225, b: 345 }, zoom1);
+  await expectBoxAt(
+    page,
+    `.page-text-box[data-text-unit-id="${headerId}"]`,
+    { l: 60, t: 305, r: 225, b: 345 },
+    zoom1,
+  );
 
   // 放大后：同一 bbox × 新缩放（覆盖层跟随渲染缩放重算）。
   await page.click('#zoom-in');
   await expect(page.locator('#viewer')).not.toHaveAttribute('data-zoom', String(zoom1));
   const zoom2 = await zoomOf();
   await expectBoxAt(page, '.page-region-box[data-region-id="r1"]', { l: 52, t: 85, r: 545, b: 155 }, zoom2);
-  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${line1Id}"]`, { l: 56, t: 90, r: 540, b: 115 }, zoom2);
-  await expectBoxAt(page, `.page-text-box[data-text-unit-id="${headerId}"]`, { l: 60, t: 305, r: 225, b: 345 }, zoom2);
+  await expectBoxAt(
+    page,
+    `.page-text-box[data-text-unit-id="${line1Id}"]`,
+    { l: 56, t: 90, r: 540, b: 115 },
+    zoom2,
+  );
+  await expectBoxAt(
+    page,
+    `.page-text-box[data-text-unit-id="${headerId}"]`,
+    { l: 60, t: 305, r: 225, b: 345 },
+    zoom2,
+  );
 
   // 缩放重建后框数量不变、悬浮继续可用。
   await expect(page.locator('.page-region-box')).toHaveCount(REGION_COUNT);
@@ -403,9 +416,7 @@ test('缺失位置：无 bbox 文字单元不渲染框，悬浮静默，主动�
   await betaUnit.click();
   await expect(toast).toBeVisible();
   await expect(toast).toContainText('没有可用位置');
-  await expect(
-    page.locator('#parse-state .parse-entry[data-page-status="succeeded"]'),
-  ).toBeVisible();
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible();
   await expect(toast).toBeHidden({ timeout: 6000 });
 
   // 同区域有位置的其他单元不受影响。
@@ -417,9 +428,9 @@ test('缺失位置：无 bbox 文字单元不渲染框，悬浮静默，主动�
 test('翻页到旧版解析成果：块列表可读并提示可重新解析，返回后恢复区域树', async ({ page }) => {
   await openReader(page);
   await jumpToPage(page, 2);
-  await expect(
-    page.locator('#parse-state .parse-entry[data-page-status="succeeded"]'),
-  ).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
+    timeout: 15000,
+  });
 
   // 旧版解析（无布局数据）：回退块列表展示，提示可重新解析获得区域树。
   await expect(page.locator('.parse-legacy-hint')).toBeVisible();

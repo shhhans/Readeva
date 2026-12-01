@@ -347,9 +347,7 @@ export function normalizeDoclingDocument(doc, { pageNo }) {
       list.push({
         text,
         bbox:
-          bbox && [bbox.l, bbox.t, bbox.r, bbox.b].every(
-            (v) => typeof v === 'number' && Number.isFinite(v),
-          )
+          bbox && [bbox.l, bbox.t, bbox.r, bbox.b].every((v) => typeof v === 'number' && Number.isFinite(v))
             ? {
                 l: bbox.l,
                 t: bbox.t,

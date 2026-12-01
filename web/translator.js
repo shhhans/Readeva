@@ -364,10 +364,10 @@ export class Translator {
     if (!blockEl) return null;
     const clone = blockEl.cloneNode(true);
     clone
-      .querySelectorAll(
-        '.block-translate-button, .block-translation, .region-details, .region-head',
-      )
-      .forEach((n) => n.remove());
+      .querySelectorAll('.block-translate-button, .block-translation, .region-details, .region-head')
+      .forEach((n) => {
+        n.remove();
+      });
     const text = normalizeSelectionText(clone.textContent);
     return text || null;
   }

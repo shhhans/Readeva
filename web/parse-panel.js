@@ -542,8 +542,7 @@ export class ParsePanel {
       // 旧版解析成果（无布局数据）：可读性保持，提示可重新解析获得区域树视图。
       const hint = document.createElement('p');
       hint.className = 'parse-legacy-hint';
-      hint.textContent =
-        '旧版解析结果：缺少行级文字与原始区域数据，可重新解析本页以获得区域树视图。';
+      hint.textContent = '旧版解析结果：缺少行级文字与原始区域数据，可重新解析本页以获得区域树视图。';
       fragment.append(hint);
     }
     let count = 0;
@@ -591,9 +590,7 @@ export class ParsePanel {
         unassignedUnits.push(unit);
       }
     }
-    const mappedBlockIds = new Set(
-      regions.flatMap((region) => region?.blockIds ?? []),
-    );
+    const mappedBlockIds = new Set(regions.flatMap((region) => region?.blockIds ?? []));
     // 同一块只在首个映射区域/单元上提供翻译入口（列表块可跨多个区域）。
     this.treeSeenBlockIds = new Set();
 
@@ -715,7 +712,9 @@ export class ParsePanel {
     }
     if (region.bbox) {
       const { l, t, r, b } = region.bbox;
-      parts.push(`原始框 (${l}, ${t}) – (${r}, ${b})${region.bbox.coordOrigin ? ` · ${region.bbox.coordOrigin}` : ''}`);
+      parts.push(
+        `原始框 (${l}, ${t}) – (${r}, ${b})${region.bbox.coordOrigin ? ` · ${region.bbox.coordOrigin}` : ''}`,
+      );
     } else {
       parts.push('无可用位置');
     }
@@ -763,10 +762,7 @@ export class ParsePanel {
     section.className = 'parse-layer parse-furniture';
     section.dataset.layer = 'furniture';
     section.dataset.collapsed = 'true';
-    const unitCount = regions.reduce(
-      (sum, region) => sum + (unitsByRegionId.get(region.id)?.length ?? 0),
-      0,
-    );
+    const unitCount = regions.reduce((sum, region) => sum + (unitsByRegionId.get(region.id)?.length ?? 0), 0);
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.className = 'layer-toggle';

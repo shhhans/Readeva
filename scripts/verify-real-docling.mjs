@@ -68,7 +68,10 @@ function verifyLayout(parse, { page }) {
       throw new Error(`page ${page}: region ${region.id} confidence out of range: ${region.confidence}`);
     }
     const bbox = region.bbox;
-    if (!bbox || ![bbox.l, bbox.t, bbox.r, bbox.b].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+    if (
+      !bbox ||
+      ![bbox.l, bbox.t, bbox.r, bbox.b].every((v) => typeof v === 'number' && Number.isFinite(v))
+    ) {
       throw new Error(`page ${page}: region ${region.id} has no usable raw bbox`);
     }
     if (!(bbox.r > bbox.l) || !(bbox.coordOrigin === 'BOTTOMLEFT' ? bbox.t > bbox.b : bbox.b > bbox.t)) {
@@ -78,16 +81,16 @@ function verifyLayout(parse, { page }) {
 
   // 原始框保留：原始区域框与后处理后的条目 prov 框是两套数据。
   const provBoxes = new Set(
-    parse.blocks
-      .filter((b) => b.bbox)
-      .map((b) => JSON.stringify([b.bbox.l, b.bbox.t, b.bbox.r, b.bbox.b])),
+    parse.blocks.filter((b) => b.bbox).map((b) => JSON.stringify([b.bbox.l, b.bbox.t, b.bbox.r, b.bbox.b])),
   );
   const rawBoxes = regions
     .filter((r) => r.bbox)
     .map((r) => JSON.stringify([r.bbox.l, r.bbox.t, r.bbox.r, r.bbox.b]));
   const rawNotInProv = rawBoxes.filter((box) => !provBoxes.has(box)).length;
   if (rawNotInProv === 0) {
-    throw new Error(`page ${page}: raw region boxes identical to post-processed prov boxes (raw boxes overwritten)`);
+    throw new Error(
+      `page ${page}: raw region boxes identical to post-processed prov boxes (raw boxes overwritten)`,
+    );
   }
 
   const units = layout.textUnits ?? [];
@@ -113,15 +116,19 @@ function verifyLayout(parse, { page }) {
   let tableEvidence = 'no table block on page';
   if (tableBlock) {
     const tableRegion = regions.find(
-      (r) => (r.label === 'table' || r.label === 'document_index') && (r.blockIds ?? []).includes(tableBlock.id),
+      (r) =>
+        (r.label === 'table' || r.label === 'document_index') && (r.blockIds ?? []).includes(tableBlock.id),
     );
-    if (!tableRegion) throw new Error(`page ${page}: table block ${tableBlock.id} not mapped to a table region`);
+    if (!tableRegion)
+      throw new Error(`page ${page}: table block ${tableBlock.id} not mapped to a table region`);
     const tableUnits = units.filter((u) => u.regionId === tableRegion.id);
     if (tableUnits.length === 0) throw new Error(`page ${page}: table region has no text units`);
     const flat = tableBlock.rows.flat().filter((t) => t && t.trim());
     const missing = flat.filter((cellText) => !tableUnits.some((u) => u.text.trim() === cellText.trim()));
     if (missing.length > 0) {
-      throw new Error(`page ${page}: table text units missing cell texts: ${missing.slice(0, 3).join(' | ')}`);
+      throw new Error(
+        `page ${page}: table text units missing cell texts: ${missing.slice(0, 3).join(' | ')}`,
+      );
     }
     tableEvidence = `table region ${tableRegion.id}: ${tableUnits.length} units cover all ${flat.length} grid cells`;
   }
@@ -129,7 +136,10 @@ function verifyLayout(parse, { page }) {
   const evidence = {
     page,
     regions: regions.length,
-    regionLayers: regions.reduce((acc, r) => ((acc[r.layer] = (acc[r.layer] ?? 0) + 1), acc), {}),
+    regionLayers: regions.reduce((acc, r) => {
+      acc[r.layer] = (acc[r.layer] ?? 0) + 1;
+      return acc;
+    }, {}),
     rawBoxesNotInProv: `${rawNotInProv}/${rawBoxes.length}`,
     textUnits: units.length,
     unassignedUnits: units.filter((u) => !u.regionId).length,
@@ -272,7 +282,11 @@ async function main() {
       // Issue #35：布局数据（原始区域/行级单元）随页记录重启恢复。
       const before = layoutEvidence[page];
       const after = result.body.parse.layout;
-      if (!after || after.regions?.length !== before.regions || after.textUnits?.length !== before.textUnits) {
+      if (
+        !after ||
+        after.regions?.length !== before.regions ||
+        after.textUnits?.length !== before.textUnits
+      ) {
         throw new Error(`page ${page}: layout data not restored after restart`);
       }
     }
@@ -321,7 +335,9 @@ async function main() {
     }
     if (regionNodeCount !== regionBoxCount) {
       // 退化/出页 bbox 不渲染覆盖框（与阅读器口径一致）；差异仅记录，不阻断。
-      log(`WARNING: region nodes (${regionNodeCount}) != region boxes (${regionBoxCount})（含无效位置的节点无覆盖框）`);
+      log(
+        `WARNING: region nodes (${regionNodeCount}) != region boxes (${regionBoxCount})（含无效位置的节点无覆盖框）`,
+      );
     }
     log(
       `region tree: regionNodes=${regionNodeCount} regionBoxes=${regionBoxCount} textUnits=${unitCount} textBoxes=${textBoxCount}`,
@@ -330,9 +346,14 @@ async function main() {
       .locator('#parse-content .parse-region[data-bbox]')
       .first()
       .getAttribute('data-region-id');
-    await page.locator(`#parse-content .parse-region[data-region-id="${firstBlockId}"] .region-label`).hover();
+    await page
+      .locator(`#parse-content .parse-region[data-region-id="${firstBlockId}"] .region-label`)
+      .hover();
     await page.waitForFunction(
-      (id) => document.querySelector(`#page-overlay .page-region-box[data-region-id="${id}"]`)?.classList.contains('hot'),
+      (id) =>
+        document
+          .querySelector(`#page-overlay .page-region-box[data-region-id="${id}"]`)
+          ?.classList.contains('hot'),
       firstBlockId,
       { timeout: 5_000 },
     );

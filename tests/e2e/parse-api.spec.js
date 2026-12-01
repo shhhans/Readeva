@@ -253,16 +253,18 @@ test('参数校验：非法页码与未知文档', async ({ request }) => {
   expect(missingFile.status()).toBe(400);
 });
 
-test('布局数据随解析持久保存：原始区域/行级单元/归属齐备，parseId 不受影响（Issue #35）', async ({ request }) => {
+test('布局数据随解析持久保存：原始区域/行级单元/归属齐备，parseId 不受影响（Issue #35）', async ({
+  request,
+}) => {
   const start = await request.post(`${service.base}/api/documents/${docId}/pages/4/parse`);
   expect(start.status()).toBe(202);
   await waitForStatus(request, 4, 'succeeded');
-  const { parse } = await (await request.get(`${service.base}/api/documents/${docId}/pages/4/parse/result`)).json();
+  const { parse } = await (
+    await request.get(`${service.base}/api/documents/${docId}/pages/4/parse/result`)
+  ).json();
 
   // parseId 只由 blocks 决定：布局数据不改变解析身份（译文绑定/成果包兼容）。
-  expect(parse.parseId).toBe(
-    crypto.createHash('sha256').update(JSON.stringify(parse.blocks)).digest('hex'),
-  );
+  expect(parse.parseId).toBe(crypto.createHash('sha256').update(JSON.stringify(parse.blocks)).digest('hex'));
 
   const { regions, textUnits } = parse.layout;
   // Heron 原始预测（bbox/类别/置信度）保留；顺序沿用阅读顺序，未引用区域垫后。
