@@ -14,12 +14,18 @@
 服务本身无持久状态（任务表保存在有界内存缓存中，已完成任务按上限与 TTL 自动驱逐），
 解析在进程内线程池执行。
 
-可选环境变量（均为面向低 pagefile 机器的保守默认值）：
-- READEVA_DOCLING_DEVICE            加速设备（默认 cpu；支持 cpu|auto|cuda|cuda:<N>|mps）
-- READEVA_DOCLING_NUM_THREADS       Docling 推理线程数（默认 2）
+可选环境变量（device/num_threads 默认启用自动加速；max_workers 与任务表仍为有界保守默认）：
+- READEVA_DOCLING_DEVICE            加速设备（默认 auto：Docling 自动探测
+  CUDA/MPS/XPU，无加速器时回退 CPU；支持 cpu|auto|cuda|cuda:<N>|mps；显式请求
+  的设备在当前机器不可用时启动即失败）
+- READEVA_DOCLING_NUM_THREADS       Docling 推理线程数（默认 4）
 - READEVA_DOCLING_MAX_WORKERS       转换线程池大小（默认 2）
 - READEVA_DOCLING_MAX_TASKS         内存中最多保留的已完成任务数（默认 16）
 - READEVA_DOCLING_TASK_TTL_SECONDS  已完成任务保留秒数（默认 600）
+
+启动/解析器初始化时打印一行有效配置：请求 device、Docling 解析后的实际 device
+（auto → cuda:0/cpu 等，由 docling 自身的 decide_device 解析而非推断）、
+num_threads、max_workers。
 
 Issue #35 输出扩展（readeva_layout）：在 DoclingDocument 之外额外保留——
 
@@ -54,17 +60,24 @@ from docling.models.stages.layout.layout_postprocessing_model import (
     LayoutPostprocessingModel,
 )
 from docling.pipeline.standard_pdf_pipeline import StandardPdfPipeline
+from docling.utils.accelerator_utils import decide_device
 from docling_core.types.io import DocumentStream
 from fastapi import FastAPI, File, HTTPException, UploadFile
 
-from docling_service.runtime import TaskRecord, TaskStore, load_service_config
+from docling_service.runtime import (
+    TaskRecord,
+    TaskStore,
+    format_startup_config_line,
+    load_service_config,
+)
 
 _CONFIG = load_service_config()
 
 app = FastAPI(title="Readeva Docling Service", version="0.2.0")
 
 # 图片以内嵌 data URI 随 DoclingDocument 返回（客户端直接展示图片资源）；
-# 显式配置 AcceleratorOptions（默认 cpu + 2 线程）避免低 pagefile 机器隐式超配线程/显存。
+# 显式配置 AcceleratorOptions：默认 auto（Docling 自动探测 CUDA 等加速器）+ 4 线程；
+# READEVA_DOCLING_DEVICE/READEVA_DOCLING_NUM_THREADS 显式覆盖仍可回到保守行为。
 _PIPELINE_OPTIONS = PdfPipelineOptions(
     accelerator_options=AcceleratorOptions(
         num_threads=_CONFIG.num_threads,
@@ -73,6 +86,23 @@ _PIPELINE_OPTIONS = PdfPipelineOptions(
 )
 _PIPELINE_OPTIONS.generate_picture_images = True
 _PIPELINE_OPTIONS.images_scale = 2.0
+
+# 启动即解析实际加速设备：decide_device 是 Docling 各模型（layout/OCR/table 等）
+# 初始化时共用的解析入口（auto → cuda:0/mps/xpu/cpu），此处日志给出的是同一
+# 解析路径的实际值，而非由请求值 auto 推断。显式请求的设备在当前机器不可用
+# 时（如无 CUDA 的机器请求 cuda）启动即失败（AcceleratorDeviceNotAvailableError），
+# 与首次转换时模型初始化的行为一致（fail-fast，见 CODING_STANDARDS §2）。
+_RESOLVED_DEVICE = decide_device(_CONFIG.device)
+print(
+    "[docling_service] "
+    + format_startup_config_line(
+        requested_device=_CONFIG.device,
+        resolved_device=_RESOLVED_DEVICE,
+        num_threads=_CONFIG.num_threads,
+        max_workers=_CONFIG.max_workers,
+    ),
+    flush=True,
+)
 
 # ---------------------------------------------------------------------------
 # Issue #35：Heron 原始布局预测快照。
@@ -194,8 +224,8 @@ _CONVERTER = DocumentConverter(
     }
 )
 
-# 解析是 CPU 重活；默认线程池并发 2 与 Readeva 服务端默认并发（READEVA_PARSE_CONCURRENCY）
-# 对齐：同一进程共享已加载模型，内存不翻倍；本机 2GB pagefile 下 2 是稳妥上限。
+# 解析默认走自动加速（device=auto）；线程池并发 2 与 Readeva 服务端默认并发
+# （READEVA_PARSE_CONCURRENCY）对齐：同一进程共享已加载模型，内存不翻倍。
 _EXECUTOR = ThreadPoolExecutor(
     max_workers=_CONFIG.max_workers,
     thread_name_prefix="docling",

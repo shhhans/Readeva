@@ -21,11 +21,16 @@ _CUDA_INDEX_RE = re.compile(r"^cuda:[0-9]+$")
 
 @dataclass(frozen=True)
 class ServiceConfig:
-    """Runtime resource and memory bounds for docling_service."""
+    """Runtime resource and memory bounds for docling_service.
 
-    # Conservative defaults for low-pagefile Windows machines (avoid implicit thread/VRAM spikes).
-    device: str = "cpu"
-    num_threads: int = 2
+    Defaults restore automatic GPU acceleration: ``device="auto"`` lets Docling
+    pick the best available accelerator (CUDA/MPS/XPU, falling back to CPU) via
+    its own device resolution at model initialization. Explicit env overrides
+    keep the previous conservative behavior available (e.g. forced ``cpu``).
+    """
+
+    device: str = "auto"
+    num_threads: int = 4
     max_workers: int = 2
     max_completed_tasks: int = 16
     task_ttl_seconds: float = 600.0
@@ -73,11 +78,32 @@ def load_service_config(env: Mapping[str, str] | None = None) -> ServiceConfig:
     """Load and validate docling_service configuration from environment variables."""
     source = os.environ if env is None else env
     return ServiceConfig(
-        device=_parse_device(source, "READEVA_DOCLING_DEVICE", "cpu"),
-        num_threads=_parse_positive_int(source, "READEVA_DOCLING_NUM_THREADS", 2),
+        device=_parse_device(source, "READEVA_DOCLING_DEVICE", "auto"),
+        num_threads=_parse_positive_int(source, "READEVA_DOCLING_NUM_THREADS", 4),
         max_workers=_parse_positive_int(source, "READEVA_DOCLING_MAX_WORKERS", 2),
         max_completed_tasks=_parse_positive_int(source, "READEVA_DOCLING_MAX_TASKS", 16),
         task_ttl_seconds=_parse_positive_float(source, "READEVA_DOCLING_TASK_TTL_SECONDS", 600.0),
+    )
+
+
+def format_startup_config_line(
+    *,
+    requested_device: str,
+    resolved_device: str,
+    num_threads: int,
+    max_workers: int,
+) -> str:
+    """Format the one-line startup configuration summary.
+
+    Reports both the *requested* device (env/config value, e.g. ``auto``) and
+    the *resolved* device Docling actually uses (e.g. ``cuda:0``/``cpu``), so
+    automatic acceleration is observable at startup without inferring one
+    from the other.
+    """
+    return (
+        "docling_service config: "
+        f"device={requested_device} (resolved: {resolved_device}), "
+        f"num_threads={num_threads}, max_workers={max_workers}"
     )
 
 

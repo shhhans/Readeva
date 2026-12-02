@@ -7,7 +7,9 @@ handlers in Python 3.10 without downloading model weights or torch.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import io
 import sys
 import types
 import unittest
@@ -101,6 +103,10 @@ def _build_stub_modules() -> dict[str, types.ModuleType]:
     class StandardPdfPipeline:
         pass
 
+    # 启动日志用 docling 自身的加速器解析入口（main 导入 decide_device）。
+    def _stub_decide_device(accelerator_device, supported_devices=None) -> str:
+        return "cuda:0" if accelerator_device == "auto" else str(accelerator_device)
+
     # Issue #35 布局扩展新增的两个 docling 导入（与上方同类：纯类型占位）。
     models_mod = types.ModuleType("docling.models")
     stages_mod = types.ModuleType("docling.models.stages")
@@ -112,6 +118,9 @@ def _build_stub_modules() -> dict[str, types.ModuleType]:
     pipeline_pkg_mod = types.ModuleType("docling.pipeline")
     standard_pipeline_mod = types.ModuleType("docling.pipeline.standard_pdf_pipeline")
     standard_pipeline_mod.StandardPdfPipeline = StandardPdfPipeline
+    utils_pkg_mod = types.ModuleType("docling.utils")
+    accelerator_utils_mod = types.ModuleType("docling.utils.accelerator_utils")
+    accelerator_utils_mod.decide_device = _stub_decide_device
 
     docling_core_mod = types.ModuleType("docling_core")
     types_mod = types.ModuleType("docling_core.types")
@@ -137,6 +146,8 @@ def _build_stub_modules() -> dict[str, types.ModuleType]:
         "docling.models.stages.layout.layout_postprocessing_model": layout_postprocess_mod,
         "docling.pipeline": pipeline_pkg_mod,
         "docling.pipeline.standard_pdf_pipeline": standard_pipeline_mod,
+        "docling.utils": utils_pkg_mod,
+        "docling.utils.accelerator_utils": accelerator_utils_mod,
         "docling_core": docling_core_mod,
         "docling_core.types": types_mod,
         "docling_core.types.io": io_mod,
@@ -172,8 +183,8 @@ class DoclingServiceMainSmokeTests(unittest.TestCase):
         self.assertEqual(
             main._CONFIG,
             ServiceConfig(
-                device="cpu",
-                num_threads=2,
+                device="auto",
+                num_threads=4,
                 max_workers=2,
                 max_completed_tasks=16,
                 task_ttl_seconds=600.0,
@@ -181,8 +192,8 @@ class DoclingServiceMainSmokeTests(unittest.TestCase):
         )
         self.assertTrue(main._PIPELINE_OPTIONS.generate_picture_images)
         self.assertEqual(main._PIPELINE_OPTIONS.images_scale, 2.0)
-        self.assertEqual(main._PIPELINE_OPTIONS.accelerator_options.device, "cpu")
-        self.assertEqual(main._PIPELINE_OPTIONS.accelerator_options.num_threads, 2)
+        self.assertEqual(main._PIPELINE_OPTIONS.accelerator_options.device, "auto")
+        self.assertEqual(main._PIPELINE_OPTIONS.accelerator_options.num_threads, 4)
 
         registered = {(method, path) for method, path, _ in main.app.routes}
         self.assertEqual(
@@ -195,6 +206,49 @@ class DoclingServiceMainSmokeTests(unittest.TestCase):
             },
         )
         self.assertEqual(main.health(), {"ok": True, "service": "readeva-docling"})
+
+    def test_startup_log_reports_requested_and_resolved_config(self) -> None:
+        # 启动/解析器初始化必须在单行日志中给出：请求 device、Docling 实际解析
+        # device（auto → cuda:0 等由 decide_device 解析，而非由请求值推断）、
+        # num_threads、max_workers。
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            main = self._import_main_with_stubs()
+        self.assertEqual(main._PIPELINE_OPTIONS.accelerator_options.device, "auto")
+        out = stdout.getvalue()
+        line = next(
+            (ln for ln in out.splitlines() if "docling_service config:" in ln),
+            None,
+        )
+        self.assertIsNotNone(line, f"startup config line missing in output: {out!r}")
+        self.assertIn("device=auto", line)
+        # stub decide_device: auto → cuda:0（实际解析值 ≠ 请求值的可观察证据）。
+        self.assertIn("resolved: cuda:0", line)
+        self.assertIn("num_threads=4", line)
+        self.assertIn("max_workers=2", line)
+
+    def test_explicit_cpu_env_override_wires_and_logs(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            main = self._import_main_with_stubs(
+                {
+                    "READEVA_DOCLING_DEVICE": "cpu",
+                    "READEVA_DOCLING_NUM_THREADS": "2",
+                },
+            )
+        self.assertEqual(main._CONFIG.device, "cpu")
+        self.assertEqual(main._CONFIG.num_threads, 2)
+        self.assertEqual(main._PIPELINE_OPTIONS.accelerator_options.device, "cpu")
+        self.assertEqual(main._PIPELINE_OPTIONS.accelerator_options.num_threads, 2)
+        out = stdout.getvalue()
+        line = next(
+            (ln for ln in out.splitlines() if "docling_service config:" in ln),
+            None,
+        )
+        self.assertIsNotNone(line, f"startup config line missing in output: {out!r}")
+        self.assertIn("device=cpu", line)
+        self.assertIn("resolved: cpu", line)
+        self.assertIn("num_threads=2", line)
 
     def test_status_and_result_handlers_enforce_wire_contract(self) -> None:
         main = self._import_main_with_stubs()
