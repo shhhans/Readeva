@@ -353,6 +353,50 @@ test('全部重新解析：解析身份不变（相同内容）时绑定译文�
   docling.setBehavior(null);
 });
 
+test('批量进行中上报阅读位置：选中失败页全部执行，未解析页正常调度，进度最终 done', async () => {
+  // 造两个真实失败页：外部删除页 2/6 记录（回退为未开始）→ 注入失败重新解析。
+  docling.setFailPages({ 2: 'boom 2', 6: 'boom 6' });
+  fs.rmSync(path.join(service.dataDir, 'parses', docId, 'page-2.json'), { force: true });
+  fs.rmSync(path.join(service.dataDir, 'parses', docId, 'page-6.json'), { force: true });
+  await postParse(2);
+  await expect.poll(async () => (await getStatus(2)).status).toBe('failed');
+  await postParse(6);
+  await expect.poll(async () => (await getStatus(6)).status).toBe('failed');
+  docling.setFailPages({});
+  // 造一个未解析页：外部删除页 8 记录（无落盘记录 → 未开始，继续正常调度）。
+  fs.rmSync(path.join(service.dataDir, 'parses', docId, 'page-8.json'), { force: true });
+  const convertsBefore = docling.convertCalls();
+
+  // 仅解析失败页（并发 1）：首个失败页置顶派发，另一页排队（未派发窗口）。
+  const res = await postRetryFailed({ page: 1 });
+  expect(res.status).toBe(200);
+  const retriedPages = (await res.json()).retriedPages;
+  expect(retriedPages.sort()).toEqual([2, 6]);
+  const firstRetried = retriedPages[0] === 2 ? 6 : 2;
+  await expect.poll(async () => (await getStatus(firstRetried)).status, { timeout: 15000 }).toBe('running');
+
+  // 批量进行中上报阅读位置（确定性回归，Spec B1）：
+  // 排队中的失败页不得被队列重建过滤/清除置顶 —— 所有选中失败页仍执行，
+  // 未解析页正常调度，批量进度最终 done。
+  await fetch(`${base()}/api/documents/${docId}/reading-position`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ page: 8 }),
+  });
+
+  await expect.poll(async () => docling.convertCalls(), { timeout: 30000 }).toBe(convertsBefore + 3); // 两个失败页重试 + 页 8 正常调度
+  const submitted = new Set(convertPageOrder().slice(convertsBefore));
+  expect(submitted.has(2), `页 2 被重排丢弃: ${[...submitted]}`).toBe(true);
+  expect(submitted.has(6), `页 6 被重排丢弃: ${[...submitted]}`).toBe(true);
+  expect(submitted.has(8), `页 8 未被调度: ${[...submitted]}`).toBe(true);
+  await expect
+    .poll(async () => (await getProgress()).batch, { timeout: 30000 })
+    .toMatchObject({ kind: 'retry-failed', total: 2, completed: 2, failed: 0, done: true });
+  await expect.poll(async () => (await getStatus(2)).status).toBe('succeeded');
+  await expect.poll(async () => (await getStatus(6)).status).toBe('succeeded');
+  await expect.poll(async () => (await getStatus(8)).status).toBe('succeeded');
+});
+
 test('批量接口参数校验：未知文档 404 / 未配置解析服务 503 / 非法页码 400', async () => {
   // 未知文档。
   const unknown = '0'.repeat(64);

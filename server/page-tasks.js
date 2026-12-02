@@ -100,6 +100,13 @@ export class ParseTaskManager {
     this.pinned = new Map();
     /** docId -> Set<page>，重新解析标记（排队中/运行中的重解析任务；完成时移除，Issue #9）。 */
     this.reparseSet = new Map();
+    /**
+     * docId -> Set<page>，批量失败页重试标记（Issue #36）：排队中/运行中的重试任务
+     * 受队列重排保护——阅读位置上报不降级、不清置顶、不因已有 failed 记录被过滤，
+     * 保证「仅解析失败页」批次在并发阅读位置上报下仍全部执行（进度最终 done）。
+     * 派发结算后移除（后续重试批次可重新标记）。
+     */
+    this.retrySet = new Map();
     /** `${docId}:${page}` -> { error, failedAt }，最近一次重新解析失败（内存反馈，不落盘，Issue #9）。 */
     this.reparseFailures = new Map();
     /**
@@ -198,6 +205,7 @@ export class ParseTaskManager {
     // 重新解析：尚未开始（排队中）的重解析任务一并清除；运行中的重解析不取消、
     // 继续跑完并在成功时替换（与「完成已开始页」同语义，Issue #9）。
     this.reparseSet.delete(docId);
+    this.retrySet.delete(docId);
     this.batches.delete(docId);
     this.sweepSessions.delete(docId);
     this.openingBurst.delete(docId);
@@ -245,6 +253,7 @@ export class ParseTaskManager {
     this.queues.delete(docId);
     this.pinned.delete(docId);
     this.reparseSet.delete(docId);
+    this.retrySet.delete(docId);
     this.batches.delete(docId);
     for (const key of [...this.reparseFailures.keys()]) {
       if (key.startsWith(`${docId}:`)) this.reparseFailures.delete(key);
@@ -292,10 +301,10 @@ export class ParseTaskManager {
   /**
    * 按「当前页 → 后续页 → 前置页」构建未开始任务队列（Issue #5 优先规则）。
    *
-   * 只收未开始（无记录且未运行）的任务与替换语义任务（reparseSet，Issue #9）：
-   * 进行中的页不取消、不重复入队；显式请求置顶（pinned）的页保持在队首。
-   * updateReadingPosition 与批量重新解析（Issue #36）共用，保证两类入口
-   * 的调度优先级语义一致。
+   * 只收未开始（无记录且未运行）的任务与批量任务（reparseSet 替换语义 Issue #9、
+   * retrySet 失败页重试 Issue #36）：进行中的页不取消、不重复入队；显式请求置顶
+   * （pinned）的页保持在队首。updateReadingPosition 与批量重新解析（Issue #36）
+   * 共用，保证两类入口的调度优先级语义一致。
    */
   buildPriorityQueue(docId, page) {
     const doc = this.library.getDocument(docId);
@@ -305,17 +314,23 @@ export class ParseTaskManager {
     const pinned = [...(this.pinned.get(docId) ?? [])];
     const pinnedSet = new Set(pinned);
     const reparseSet = this.reparseSet.get(docId) ?? null;
+    const retrySet = this.retrySet.get(docId) ?? null;
     const queue = [...pinned, ...order.filter((p) => !pinnedSet.has(p))].filter((p) => {
       if (this.isRunning(docId, p)) return false;
       // 重新解析任务（已成功页的重解析标记）保留在队列，不因已有落盘记录被清除（Issue #9）。
       if (reparseSet?.has(p)) return true;
+      // 批量失败页重试任务保留在队列，不因已有 failed 记录被清除——否则「仅解析
+      // 失败页」批次在并发阅读位置上报下被静默丢弃、永不完成（Issue #36）。
+      if (retrySet?.has(p)) return true;
       // 无落盘记录 = 未开始；成功/失败页均不自动入队。
       return !this.store.getStatus(docId, p);
     });
     // 清理已有落盘结果的置顶标记（成功复用/失败显式重试均已处理）；
-    // 重新解析任务例外：置顶标记保留到实际派发（claimNext 消耗，Issue #9）。
+    // 重新解析/批量重试任务例外：置顶标记保留到实际派发（claimNext 消耗）。
     for (const p of pinned) {
-      if (this.store.getStatus(docId, p) && !reparseSet?.has(p)) this.pinned.get(docId)?.delete(p);
+      if (this.store.getStatus(docId, p) && !reparseSet?.has(p) && !retrySet?.has(p)) {
+        this.pinned.get(docId)?.delete(p);
+      }
     }
     return queue;
   }
@@ -449,6 +464,15 @@ export class ParseTaskManager {
       startedAt: new Date().toISOString(),
     };
     this.batches.set(docId, batch);
+    // 重试标记：排队中/运行中的重试任务受队列重排保护（阅读位置上报不降级、
+    // 不清置顶、不因 failed 记录被过滤），派发结算后移除——否则批次在并发阅读
+    // 位置上报下被静默丢弃、永不完成（Issue #36 Spec B1）。
+    let retryPages = this.retrySet.get(docId);
+    if (!retryPages) {
+      retryPages = new Set();
+      this.retrySet.set(docId, retryPages);
+    }
+    for (const p of pages) retryPages.add(p);
     // 失败页按优先顺序置顶插入队首（显式重试语义：置顶 + 免 pacing，不被
     // 后续阅读位置重排降级）；既有队列（尚未解析页）保持在其后。
     const queue = this.queues.get(docId);
@@ -637,9 +661,15 @@ export class ParseTaskManager {
       while (queue.length > 0) {
         const page = queue[0];
         const status = this.store.getStatus(docId, page);
-        // 重新解析任务（已成功页的重解析标记）不是陈旧条目：不丢弃，照常派发（Issue #9）。
+        // 重新解析任务（已成功页的重解析标记）与批量失败页重试任务（failed 记录）
+        // 都不是陈旧条目：不丢弃，照常派发（Issue #9 / Issue #36）。
         const reparsePending = this.reparseSet.get(docId)?.has(page) ?? false;
-        if (!reparsePending && (this.isRunning(docId, page) || status?.status === 'succeeded')) {
+        const retryPending = this.retrySet.get(docId)?.has(page) ?? false;
+        if (
+          !reparsePending &&
+          !retryPending &&
+          (this.isRunning(docId, page) || status?.status === 'succeeded')
+        ) {
           // 失效条目出队丢弃（成功页复用持久化结果；运行中页不该留在队列）。
           queue.shift();
           this.pinned.get(docId)?.delete(page);
@@ -712,6 +742,8 @@ export class ParseTaskManager {
         set.delete(page);
         if (set.size === 0) this.running.delete(docId);
         if (isReparse) this.reparseSet.get(docId)?.delete(page);
+        // 批量失败页重试标记随派发结算移除（后续重试批次可重新标记，Issue #36）。
+        this.retrySet.get(docId)?.delete(page);
         // 批量操作进度（Issue #36）：页面结算计入完成/失败计数。
         this.recordBatchSettlement(docId, page, taskFailed);
         // 转换耗时 = 派发 → succeeded/failed（不含排队等待），滚动样本供动态 pacing。

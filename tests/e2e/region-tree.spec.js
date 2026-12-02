@@ -9,9 +9,11 @@ import { buildDictionary } from '../../scripts/build-dictionary.mjs';
 
 const FIXTURE_A = path.resolve('tests/fixtures/sample-a.pdf');
 // 第 1 页：带布局数据的解析结果（区域树 + 行级文字单元 + Heron 原始区域）；
-// 第 2 页：无布局数据的旧版解析结果（回退块列表 + 提示重新解析）。
+// 第 2 页：无布局数据的旧版解析结果（回退块列表 + 提示重新解析）；
+// 第 3 页：带位置无效图片区域的降级布局（r8 无 bbox、r9 零尺寸 bbox → 占位降级）。
 const LAYOUT_DOC = path.resolve('tests/fixtures/docling/layout-page.json');
 const LEGACY_DOC = path.resolve('tests/fixtures/docling/default-page.json');
+const DEGRADED_DOC = path.resolve('tests/fixtures/docling/layout-degraded-page.json');
 const FIXTURE_CSV = path.resolve('tests/fixtures/dict/ecdict-fixture.csv');
 const TEST_KEY = 'test-minimax-key';
 
@@ -36,7 +38,7 @@ const UNIT_COUNT = 14; // 13 个有归属单元（含图片区域 2 行图注）
 const BOXED_UNIT_COUNT = 13; // Beta（表格单元格）无 bbox 不渲染文字框
 
 test.beforeAll(async () => {
-  mock = await startMockDocling({ byPage: { 1: LAYOUT_DOC, 2: LEGACY_DOC } });
+  mock = await startMockDocling({ byPage: { 1: LAYOUT_DOC, 2: LEGACY_DOC, 3: DEGRADED_DOC } });
   minimax = await startMockMinimax();
   dictDir = fs.mkdtempSync(path.join(os.tmpdir(), 'readeva-dict-tree-'));
   await buildDictionary({ csvPath: FIXTURE_CSV, outDir: dictDir, minEntries: 1 });
@@ -788,6 +790,41 @@ test('无映射图片区域（矢量图情形）：服务端生成原页裁剪�
   await expect(r7.locator('.parse-placeholder')).toHaveCount(0);
   // 区域框照常参与联动。
   await expect(page.locator('.page-region-box[data-region-id="r7"]')).toHaveCount(1);
+});
+
+test('图片区域降级占位：位置无效的区域不生成裁剪，占位提示且主流程不受阻断', async ({ page }) => {
+  await openReader(page);
+  await jumpToPage(page, 3);
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
+    timeout: 15000,
+  });
+  // 等待可见的正文区域渲染完成（首个 DOM 区域在默认折叠的 furniture 组内，不可见）。
+  await expect(page.locator('.parse-region[data-region-id="r0"]')).toBeVisible();
+
+  // r8（无 bbox）：位置无效 → 不生成裁剪 → 占位降级「图片资源不可用」，无覆盖框。
+  const r8 = page.locator('.parse-region[data-region-id="r8"]');
+  await expect(r8.locator('.region-label')).toHaveText('图片');
+  await expect(r8).toHaveAttribute('data-has-position', 'false');
+  await expect(r8.locator('.parse-placeholder')).toBeVisible();
+  await expect(r8.locator('.parse-placeholder')).toHaveText('（图片资源不可用）');
+  await expect(r8.locator('img')).toHaveCount(0);
+  await expect(page.locator('.page-region-box[data-region-id="r8"]')).toHaveCount(0);
+
+  // r9（零尺寸 bbox）：同为位置无效（bbox 存在但退化），占位降级且无覆盖框。
+  const r9 = page.locator('.parse-region[data-region-id="r9"]');
+  await expect(r9.locator('.region-label')).toHaveText('图片');
+  await expect(r9).toHaveAttribute('data-has-position', 'true');
+  await expect(r9.locator('.parse-placeholder')).toBeVisible();
+  await expect(r9.locator('img')).toHaveCount(0);
+  await expect(page.locator('.page-region-box[data-region-id="r9"]')).toHaveCount(0);
+
+  // 有效位置图片区域照常展示裁剪图；其余内容主流程不受阻断（定位/查词链路可用）。
+  await expect(page.locator('.parse-region[data-region-id="r4"] img.parse-image')).toBeVisible();
+  const unitId = await unitIdByText(page, 'r1', 'The reader organizes');
+  await page.locator(`.parse-text-unit[data-text-unit-id="${unitId}"]`).click();
+  await expect(page.locator(`.page-text-box[data-text-unit-id="${unitId}"]`)).toHaveClass(/active/);
+  // 状态保持已完成，无错误。
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible();
 });
 
 test('区域翻译：整个区域翻译，译文位于全部原文之后，复用零新请求', async ({ page }) => {

@@ -195,6 +195,69 @@ test('仅解析失败页：失败页重试后恢复，状态行显示完成 1/1'
   await waitProgressSettled(page, docIdB, 4);
 });
 
+test('批量进行中翻页：选中失败页全部重试，进度完成且入口恢复可用', async ({ page }) => {
+  // 造两个真实失败页：外部删除页 3/4 记录 → 注入失败重新解析。
+  mock.setFailPages({ 3: 'boom 3', 4: 'boom 4' });
+  fs.rmSync(path.join(service.dataDir, 'parses', docIdB, 'page-3.json'), { force: true });
+  fs.rmSync(path.join(service.dataDir, 'parses', docIdB, 'page-4.json'), { force: true });
+  await fetch(`${service.base}/api/documents/${docIdB}/pages/3/parse`, { method: 'POST' });
+  await expect
+    .poll(async () => {
+      const r = await fetch(`${service.base}/api/documents/${docIdB}/pages/3/parse`);
+      return (await r.json()).status;
+    })
+    .toBe('failed');
+  await fetch(`${service.base}/api/documents/${docIdB}/pages/4/parse`, { method: 'POST' });
+  await expect
+    .poll(async () => {
+      const r = await fetch(`${service.base}/api/documents/${docIdB}/pages/4/parse`);
+      return (await r.json()).status;
+    })
+    .toBe('failed');
+  mock.setFailPages({});
+  await openReader(page, docIdB);
+  await waitProgressSettled(page, docIdB, 2); // 页 1/2 成功、页 3/4 失败
+
+  // 仅解析失败页（并发 1）：首个失败页派发、另一页排队。
+  await page.locator('#batch-retry-failed').click();
+  const statusLine = page.locator('#parse-batch-status');
+  await expect(statusLine).toContainText('重试失败页');
+
+  // 批量进行中翻页（阅读位置上报重排队列）：排队失败页不得被丢弃（Spec B1）。
+  await page.locator('#page-next').click();
+  await expect(page.locator('#viewer')).toHaveAttribute('data-page', '2');
+
+  // 批次仍完成：状态行「完成 2/2」，批量入口恢复可用（不被进行中批次永久禁用）。
+  await expect(statusLine).toContainText('完成 2/2', { timeout: 30000 });
+  await expect(page.locator('#batch-retry-failed')).toBeEnabled();
+  await expect(page.locator('#batch-reparse-all')).toBeEnabled();
+  await expect
+    .poll(async () => {
+      const r = await fetch(`${service.base}/api/documents/${docIdB}/pages/3/parse`);
+      return (await r.json()).status;
+    })
+    .toBe('succeeded');
+  await expect
+    .poll(async () => {
+      const r = await fetch(`${service.base}/api/documents/${docIdB}/pages/4/parse`);
+      return (await r.json()).status;
+    })
+    .toBe('succeeded');
+  await waitProgressSettled(page, docIdB, 4);
+  // 回到第 1 页收尾：等待阅读位置落盘（400ms 去抖），后续用例 openReader 依赖服务器保存的位置。
+  await page.locator('#page-prev').click();
+  await expect(page.locator('#viewer')).toHaveAttribute('data-page', '1');
+  await expect
+    .poll(
+      async () => {
+        const r = await fetch(`${service.base}/api/documents/${docIdB}/progress`);
+        return (await r.json()).progress.page;
+      },
+      { timeout: 5000 },
+    )
+    .toBe(1);
+});
+
 test('全部重新解析：失败保留旧成果，状态行显示失败页数', async ({ page }) => {
   // sample-b 整本成功（上一用例）。页 2 重解析失败 → 旧成果保留。
   await openReader(page, docIdB);
