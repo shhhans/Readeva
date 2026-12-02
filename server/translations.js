@@ -29,6 +29,11 @@ export function blockSourceKey(blockId) {
   return `block:${blockId}`;
 }
 
+/** 区域译文来源键（Issue #36）：区域与块一样由解析身份绑定，区域 id 即键。 */
+export function regionSourceKey(regionId) {
+  return `region:${regionId}`;
+}
+
 export function translationId(sourceKey, targetLanguage) {
   return `${sourceKey}|${targetLanguage}`;
 }

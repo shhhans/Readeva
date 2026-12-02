@@ -25,6 +25,7 @@ import {
   normalizeSelectionText,
   selectionSourceKey,
   blockSourceKey,
+  regionSourceKey,
   translationId,
 } from './translations.js';
 import { buildBundle, inspectBundle, applyBundleImport, BundleError } from './bundle.js';
@@ -555,7 +556,8 @@ app.put('/api/documents/:id/reading-position', (req, res, next) => {
   }
 });
 
-// 整本解析进度查询（Issue #5）：逐页状态 + 整体进度 + 失败原因；
+// 整本解析进度查询（Issue #5）：逐页状态 + 整体进度 + 失败原因 + 批量操作进度
+// （Issue #36：retry-failed / reparse-all 的完成数与失败页数）；
 // 基于 parse-store 轻量状态索引构建（B1：不逐轮全量读盘），服务重启后进度不丢。
 // 进度轮询同时作为客户端会话心跳（Issue #6）。
 app.get('/api/documents/:id/parse/progress', (req, res) => {
@@ -569,6 +571,68 @@ app.get('/api/documents/:id/parse/progress', (req, res) => {
     docId: doc.id,
   });
   res.json(progress);
+});
+
+/* ---------------- 批量重新解析（Issue #36） ---------------- */
+
+/** 可选的当前阅读页参数（body.page）：用于失败页/全部重解析的优先级排序。 */
+function resolveOptionalPage(req, res, doc) {
+  const raw = req.body?.page;
+  if (raw === undefined || raw === null) return undefined;
+  const page = Number(raw);
+  if (!Number.isInteger(page) || page < 1 || page > doc.pageCount) {
+    res.status(400).json({ error: `page must be an integer in [1, ${doc.pageCount}]` });
+    return null;
+  }
+  return page;
+}
+
+// 仅解析失败页（Issue #36）：严格选择运行失败且没有任何解析结果的页置顶重试
+//（保留旧成果的失败页不在范围；尚未解析页继续正常调度）。当前阅读页可选传入。
+app.post('/api/documents/:id/parse/retry-failed', (req, res, next) => {
+  try {
+    const doc = library.getDocument(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'document not found' });
+    if (!doclingAdapter) {
+      return res.status(503).json({ error: 'docling service not configured' });
+    }
+    const page = resolveOptionalPage(req, res, doc);
+    if (page === null) return;
+    parseTasks.touch(doc.id);
+    const outcome = parseTasks.startRetryFailed(doc.id, { page });
+    res.json({
+      documentId: doc.id,
+      pageCount: doc.pageCount,
+      retriedPages: outcome.pages,
+      batch: outcome.batch,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 全部重新解析（Issue #36）：对当前打开的整份 PDF 逐页重新解析（当前页优先调度）。
+// 已成功页成功后整体替换并清除旧绑定译文；失败保留旧成果。当前阅读页可选传入。
+app.post('/api/documents/:id/parse/reparse-all', (req, res, next) => {
+  try {
+    const doc = library.getDocument(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'document not found' });
+    if (!doclingAdapter) {
+      return res.status(503).json({ error: 'docling service not configured' });
+    }
+    const page = resolveOptionalPage(req, res, doc);
+    if (page === null) return;
+    parseTasks.touch(doc.id);
+    const outcome = parseTasks.startReparseAll(doc.id, { page });
+    res.status(202).json({
+      documentId: doc.id,
+      pageCount: doc.pageCount,
+      scheduled: outcome.total,
+      batch: outcome.batch,
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 /* ---------------- 选词查词：ECDICT 离线词典（Issue #7） ---------------- */
@@ -632,6 +696,20 @@ function extractBlockSourceText(block) {
   }
 }
 
+/**
+ * 区域源文本（Issue #36 区域翻译）：按行级单元顺序以换行连接——区域原文保留
+ * 原始行边界（每个单元一行）。单元列表来自页解析记录的布局数据（与阅读器
+ * 展示同源），保证译文与解析内容一致。
+ */
+function extractRegionSourceText(layout, regionId) {
+  const units = Array.isArray(layout?.textUnits) ? layout.textUnits : [];
+  return units
+    .filter((unit) => unit?.regionId === regionId)
+    .map((unit) => (typeof unit.text === 'string' ? unit.text : ''))
+    .filter((text) => text.trim())
+    .join('\n');
+}
+
 /** 同一译文（同文档+解析+来源+语言）的在途请求去重：双击/重复点击只翻译一次。 */
 const translationInFlight = new Map();
 
@@ -683,6 +761,7 @@ app.post('/api/documents/:id/pages/:page/translations', async (req, res, next) =
     const source = body.source ?? {};
     let sourceKind;
     let blockId = null;
+    let regionId = null;
     let sourceText = null;
     let sourceKey;
     if (source.kind === 'block') {
@@ -692,6 +771,14 @@ app.post('/api/documents/:id/pages/:page/translations', async (req, res, next) =
         return res.status(400).json({ error: 'source.blockId is required' });
       }
       sourceKey = blockSourceKey(blockId);
+    } else if (source.kind === 'region') {
+      // 区域翻译（Issue #36）：整个区域的行级文字作为源文本，绑定解析身份与区域。
+      sourceKind = 'region';
+      regionId = typeof source.regionId === 'string' ? source.regionId.trim() : '';
+      if (!/^[\w.-]{1,64}$/.test(regionId)) {
+        return res.status(400).json({ error: 'source.regionId is required' });
+      }
+      sourceKey = regionSourceKey(regionId);
     } else if (source.kind === 'selection') {
       sourceKind = 'selection';
       const normalized = normalizeSelectionText(source.text);
@@ -706,7 +793,7 @@ app.post('/api/documents/:id/pages/:page/translations', async (req, res, next) =
       sourceKey = selectionSourceKey(normalized);
       sourceText = normalized;
     } else {
-      return res.status(400).json({ error: 'source.kind must be "block" or "selection"' });
+      return res.status(400).json({ error: 'source.kind must be "block", "region" or "selection"' });
     }
 
     // 译文与页解析身份绑定：请求必须针对当前页解析（旧解析的译文请求直接拒绝）。
@@ -729,6 +816,23 @@ app.post('/api/documents/:id/pages/:page/translations', async (req, res, next) =
       const text = extractBlockSourceText(block);
       if (text === null || !text.trim()) {
         return res.status(400).json({ error: 'block has no translatable text' });
+      }
+      sourceText = text;
+    }
+
+    // 区域来源（Issue #36）：区域必须存在于当前解析的布局数据且携带行级文字；
+    // 旧版解析成果（无布局数据）不提供区域翻译。
+    if (sourceKind === 'region') {
+      const layout = current.layout;
+      if (!layout || !Array.isArray(layout.regions)) {
+        return res.status(400).json({ error: 'page parse has no layout data' });
+      }
+      if (!layout.regions.some((region) => region?.id === regionId)) {
+        return res.status(400).json({ error: 'region not found in page parse layout' });
+      }
+      const text = extractRegionSourceText(layout, regionId);
+      if (!text.trim()) {
+        return res.status(400).json({ error: 'region has no translatable text' });
       }
       sourceText = text;
     }
@@ -775,8 +879,10 @@ app.post('/api/documents/:id/pages/:page/translations', async (req, res, next) =
         page,
         sourceKind,
         blockId,
+        // 区域译文绑定区域 id（Issue #36）；其余来源为 null。
+        regionId: sourceKind === 'region' ? regionId : null,
         sourceKey,
-        // 块译文不重复存块文本（解析记录本身就是源）；选文存归一化源文本供展示与复用。
+        // 块/区域译文不重复存源文本（解析记录本身就是源）；选文存归一化源文本供展示与复用。
         sourceText: sourceKind === 'selection' ? sourceText : null,
         targetLanguage,
         text: translated.text,
@@ -853,6 +959,13 @@ app.delete('/api/documents/:id/pages/:page/translations', async (req, res, next)
         return res.status(400).json({ error: 'source.blockId is required' });
       }
       sourceKey = blockSourceKey(blockId);
+    } else if (source.kind === 'region') {
+      // 区域译文删除（Issue #36）：与 POST 同键（region:<regionId>）。
+      const regionId = typeof source.regionId === 'string' ? source.regionId.trim() : '';
+      if (!/^[\w.-]{1,64}$/.test(regionId)) {
+        return res.status(400).json({ error: 'source.regionId is required' });
+      }
+      sourceKey = regionSourceKey(regionId);
     } else if (source.kind === 'selection') {
       const normalized = normalizeSelectionText(source.text);
       if (!normalized) {
@@ -860,7 +973,7 @@ app.delete('/api/documents/:id/pages/:page/translations', async (req, res, next)
       }
       sourceKey = selectionSourceKey(normalized);
     } else {
-      return res.status(400).json({ error: 'source.kind must be "block" or "selection"' });
+      return res.status(400).json({ error: 'source.kind must be "block", "region" or "selection"' });
     }
 
     // parseId 一致性（与 POST 同语义）：旧解析的删除请求直接拒绝。

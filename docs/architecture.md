@@ -54,7 +54,8 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 - **`textUnits[]`（文字单元）**：提取阶段行级文字（各自 bbox 与区域归属 `regionId`）。正文区域来自 docling 版面后处理的格子归属结果（cell 的主归属取「bbox 面积最小的声明 cluster」）；**表格区域的行级单元来自表格结构模型的 `table_cells`**（逐格展示、带自身 bbox，表格 cluster 的版面格子不重复出现）。未归属文字（含版面后处理创建的孤儿单元）`regionId: null`，排在全部有归属内容之后。
 - **区域与文字顺序**：区域沿用 Docling 阅读顺序（条目 → cluster 归属映射的首现顺序），未引用的原始预测垫后；区域内文字按提取顺序。furniture（page_header/page_footer/page_number）单独分层。
 - **向后兼容**：`layout` 是增量字段，`parseId` 仍只由 blocks 决定（译文绑定/成果包兼容）；旧解析记录与未产出布局扩展的解析服务（远端 docling-serve）返回 `layout: null`，客户端回退旧版块列表并提示可重新解析。
-- **阅读器（`web/parse-panel.js` / `web/page-linkage.js`）**：右栏重构为区域树——区域节点显示简洁类别（置信度/原始框在详情，不拼接全文），所属行级文字单元缩进一级；furniture 默认折叠，展开后可查看与定位；未映射到任何区域的块照常展示（缺位置内容不丢）。原页覆盖层为**双层**：区域层（原始框，蓝）+ 文字层（行级单元框，琥珀，更上层）——重叠处点击命中文字，区域框未被覆盖的部分（含边框带）与右侧区域节点仍可定位区域整体；悬浮仅双向高亮，点击才滚动另一侧；缩放/翻页后按当前渲染缩放重算（BOTTOMLEFT 按页面点高度翻转）。
+- **图片区域裁剪资源（Issue #36）**：有效位置的图片区域一律携带**原页裁剪图**——优先区域映射图片块内嵌的 data URI（解析服务 `generate_picture_images` 自原页渲染按图片位置裁剪，`images_scale=2.0`）；Docling 未提供内嵌裁剪的图片区域（矢量图等）由服务端在解析落盘前按区域**原始框**从单页 PDF 渲染生成（`server/page-crops.js`：pdfjs-dist + @napi-rs/canvas，均为既有依赖树内模块，scale 2.0），写入 `layout.regions[].crop`。裁剪随页记录与成果包持久；**裁剪不参与 parseId**（仍只由 blocks 决定，相同内容重解析的译文保留语义不受影响）；仅位置无效（缺 bbox/退化/出页）或渲染失败（依赖缺失/损坏 PDF，60s 超时保护）才占位降级。阅读器图片区域展示裁剪图，下方提供可展开的图中文字（区域内行级单元，默认折叠，复用内容层展开机制：原页覆盖框点击先展开再定位），展开后支持查词与双向定位。
+- **阅读器（`web/parse-panel.js` / `web/page-linkage.js`）**：右栏重构为区域树——区域节点显示简洁类别（置信度/原始框在详情，不拼接全文），所属行级文字单元缩进一级；区域头提供整个区域的翻译入口（区域内有行级文字即提供，含图片区域图注）；furniture 默认折叠，展开后可查看与定位；未映射到任何区域的块照常展示（缺位置内容不丢）。原页覆盖层为**双层**：区域层（原始框，蓝）+ 文字层（行级单元框，琥珀，更上层）——重叠处点击命中文字，区域框未被覆盖的部分（含边框带）与右侧区域节点仍可定位区域整体；悬浮仅双向高亮，点击才滚动另一侧；缩放/翻页后按当前渲染缩放重算（BOTTOMLEFT 按页面点高度翻转）。
 
 ## API
 
@@ -73,11 +74,13 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 | GET | `/api/documents/:id/pages/:page/parse` | **任务状态**：`idle`（未开始）/ `queued`（已接受、队列中）/ `running`（已开始）/ `succeeded`（含 `parseId`）/ `failed`（含 `error`）；排队/进行中带 `reparse: true` 表示重新解析任务（Issue #9）；重新解析失败 → `failed` + `reparseFailed: true` + 保留的原 `parseId`（内存反馈，不落盘失败记录） |
 | GET | `/api/documents/:id/pages/:page/parse/result` | **结果获取**：按页返回 `{ parse: { parseId, blocks, layout, meta } }`（`layout` 为 Issue #35 布局数据——原始区域/行级单元/归属；旧记录为 `null`）；仅成功后可得，否则 404 |
 | PUT | `/api/documents/:id/reading-position` | **阅读页优先级更新**（Issue #5）：`{ page }` → 服务端按「当前页及后续页优先，其余降级」重排未开始任务（显式请求置顶的页不降级），返回调度后的整本进度快照；未配置解析服务时 `{ scheduled: false }` |
-| GET | `/api/documents/:id/parse/progress` | **整本解析进度**（Issue #5）：逐页状态（idle/queued/running/succeeded/failed + `queuePosition` + 失败原因）+ 计数（succeeded/failed/running/queued/idle、total）；基于轻量状态索引构建（B1：不逐轮读盘解析内容块），服务重启后进度不丢。**进度轮询同时作为客户端会话心跳**（Issue #6） |
+| GET | `/api/documents/:id/parse/progress` | **整本解析进度**（Issue #5）：逐页状态（idle/queued/running/succeeded/failed + `queuePosition` + 失败原因）+ 计数（succeeded/failed/running/queued/idle、total）+ **批量操作进度 `batch`**（Issue #36：retry-failed / reparse-all 的 `{kind,total,completed,failed,done}`，无批量时 null）；基于轻量状态索引构建（B1：不逐轮读盘解析内容块），服务重启后进度不丢。**进度轮询同时作为客户端会话心跳**（Issue #6） |
+| POST | `/api/documents/:id/parse/retry-failed` | **仅解析失败页**（Issue #36）：严格选择运行失败且**没有任何解析结果**的页（落盘记录 status: failed）置顶重试；保留旧成果的失败页（重解析失败、记录仍 succeeded）不在范围，尚未解析页继续正常调度；可选 body `{ page }`（当前阅读页，失败页按当前页优先排序）；200 `{ documentId, pageCount, retriedPages, batch }`（无失败页时 retriedPages 为空、batch null）；404 未知文档；503 未配置解析服务；400 非法页码 |
+| POST | `/api/documents/:id/parse/reparse-all` | **全部重新解析**（Issue #36）：对当前打开的整份 PDF 逐页重新解析——全部页标记替换语义后按「当前页 → 后续页 → 前置页」重建队列（当前页豁免 pacing）；可选 body `{ page }`；202 `{ documentId, pageCount, scheduled, batch }`；成功页整体替换并清除旧绑定译文、失败保留旧成果（沿用 #9 替换链路）；404/503/400 同上 |
 | GET | `/api/documents/:id/session` | **客户端会话状态**（Issue #6）：`{ documentId, supported, lastSeen, graceMs, expired }`；**只读观察端点，不刷新 lastSeen**（测试/诊断用）；未配置解析服务时 `{ supported: false }` |
 | GET | `/api/dictionary/lookup?word=…` | **选词查词**（Issue #7）：ECDICT 离线英汉词条查询；200 `{ entry }`（词条/音标/中英释义/词性/柯林斯/牛津/考试标签/词频/词形变化）；未收录 404 `{error:"entry not found"}`；词典数据未准备 503；非法参数（缺 word/仅空白/超长）400 |
 | GET | `/api/translate/service` | **翻译服务可用性**（Issue #8）：`{ configured, model, defaultTargetLanguage }`（model 固定 `MiniMax-M3.1-Flash`；不含地址/密钥） |
-| POST | `/api/documents/:id/pages/:page/translations` | **翻译请求**（Issue #8，选文/内容块 → 译文）：`{ parseId, source: { kind: 'block', blockId } \| { kind: 'selection', text }, targetLanguage? }`；200 `{ reused: true }` 已有译文直接复用；201 `{ reused: false }` 新翻译完成并自动保存；409 parseId 与当前页解析不一致（含解析替换期间的在途响应——不写入新解析）；400 非法参数（缺 parseId/来源、选文超长、块不存在或无文本）；404 未知文档；503 未配置密钥；502 翻译失败（失败不写入任何译文） |
+| POST | `/api/documents/:id/pages/:page/translations` | **翻译请求**（Issue #8，选文/内容块 → 译文；Issue #36 增加整个区域）：`{ parseId, source: { kind: 'block', blockId } \| { kind: 'region', regionId } \| { kind: 'selection', text }, targetLanguage? }`；200 `{ reused: true }` 已有译文直接复用；201 `{ reused: false }` 新翻译完成并自动保存；409 parseId 与当前页解析不一致（含解析替换期间的在途响应——不写入新解析）；400 非法参数（缺 parseId/来源、选文超长、块/区域不存在或无文本、无布局数据）；404 未知文档；503 未配置密钥；502 翻译失败（失败不写入任何译文） |
 | GET | `/api/documents/:id/pages/:page/translations` | **取回当前页解析绑定的全部译文**（Issue #8）：`{ page, parseId, translations[] }`；译文按 parseId 读取——页解析被替换后旧译文不再出现；未解析/解析失败时 `{ parseId: null, translations: [] }` |
 | DELETE | `/api/documents/:id/pages/:page/translations` | **删除译文**（Issue #8，与 POST 同键）：body `{ parseId, source, targetLanguage? }` → 200 `{ deleted: true }` 删除并落盘（同文件串行链，只移除单条条目不改存储结构）；404 未知来源；409 parseId 不一致；400 非法参数；404 未知文档 |
 | GET | `/api/documents/:id/bundle` | **成果包导出**（Issue #10）：关联一致快照（已完成页解析 + 按 parseId 绑定译文 + 阅读位置 + PDF 内容身份 + 格式版本，不含 PDF），`Content-Disposition` 附件下载；未知文档 404 |
@@ -146,11 +149,11 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 
 右侧主动翻译（默认目标语言中文），交付「界面 → 服务 → 存储 → 测试」贯通的可演示行为：
 
-- **入口**：右侧解析原文选中文本 → 工具条「翻译」（`#7` 工具条预留的扩展位）；或内容块右上角「翻译」按钮整块翻译（标题/段落/列表/表格；图片等无文本块不提供）。翻译由用户主动触发，不做自动翻译。
-- **服务端适配层（`server/minimax.js`）**：调用 **MiniMax 中国站（国内站）OpenAI 兼容接口** `https://api.minimax.cn/v1/chat/completions`，模型固定 `MiniMax-M3.1-Flash`（国内站文档模型名），`Authorization: Bearer <MINIMAX_API_KEY>`。**密钥只从服务端环境变量 `MINIMAX_API_KEY` 读取**，客户端不接触密钥与上游地址，接口响应/日志/错误信息都不携带密钥。国际站（api.minimax.io）不使用——密钥与模型订阅按站区分，默认值必须是中国站；`READEVA_MINIMAX_BASE_URL` 可覆盖（自动化测试指向 mock）。块源文本由服务端从解析记录自行提取（客户端只传块 id；列表按项合并、表格按行列拼接），保证译文与解析内容一致；选文归一化（NFC + 空白折叠 + 去首尾）后以 sha256 为来源键。M 系列模型的非流式响应可能内嵌 `<think>…</think>` 思考段，适配层剥后取正文。
-- **译文存储（`server/translations.js`）**：按「**文档身份 + 页解析身份（parseId）+ 来源（块 id 或归一化选文 sha256）+ 目标语言**」键控，落盘 `translations/<docId>/<parseId>.json`（一个 parseId 一个文件，译文与解析身份天然绑定；同键覆盖更新、跨语言共存）。已有对应译文直接复用（200 `{reused:true}`，不重复调用翻译服务）；同一译文（同键）的在途请求去重（双击/并发只翻译一次）。
+- **入口**：右侧解析原文选中文本 → 工具条「翻译」（`#7` 工具条预留的扩展位）；或内容块右上角「翻译」按钮整块翻译（标题/段落/列表/表格；图片等无文本块不提供）；或区域头「翻译」按钮翻译**整个区域**（Issue #36：区域内有行级文字即提供，含图片区域图注）。翻译由用户主动触发，不做自动翻译。
+- **服务端适配层（`server/minimax.js`）**：调用 **MiniMax 中国站（国内站）OpenAI 兼容接口** `https://api.minimax.cn/v1/chat/completions`，模型固定 `MiniMax-M3.1-Flash`（国内站文档模型名），`Authorization: Bearer <MINIMAX_API_KEY>`。**密钥只从服务端环境变量 `MINIMAX_API_KEY` 读取**，客户端不接触密钥与上游地址，接口响应/日志/错误信息都不携带密钥。国际站（api.minimax.io）不使用——密钥与模型订阅按站区分，默认值必须是中国站；`READEVA_MINIMAX_BASE_URL` 可覆盖（自动化测试指向 mock）。块源文本由服务端从解析记录自行提取（客户端只传块 id；列表按项合并、表格按行列拼接），保证译文与解析内容一致；区域源文本（Issue #36）同样由服务端从解析记录的布局数据提取——区域内全部行级单元按顺序以换行连接（**区域原文保留原始行边界**，与阅读器展示同源），旧版解析成果（无布局数据）不提供区域翻译；选文归一化（NFC + 空白折叠 + 去首尾）后以 sha256 为来源键。M 系列模型的非流式响应可能内嵌 `<think>…</think>` 思考段，适配层剥后取正文。
+- **译文存储（`server/translations.js`）**：按「**文档身份 + 页解析身份（parseId）+ 来源（块 id / 区域 id / 归一化选文 sha256）+ 目标语言**」键控，落盘 `translations/<docId>/<parseId>.json`（一个 parseId 一个文件，译文与解析身份天然绑定；同键覆盖更新、跨语言共存）。已有对应译文直接复用（200 `{reused:true}`，不重复调用翻译服务）；同一译文（同键）的在途请求去重（双击/并发只翻译一次）。
 - **事务式保存与防污染**：翻译成功才写入（失败不产生任何落盘记录，502 明确反馈）；请求时与落盘前**双重校验 parseId 与当前页解析一致**——解析替换期间返回的旧翻译响应一律 409 丢弃，不写入新解析（配合 #9 的按页替换语义：新解析保存时旧译文不再出现在查询结果里，GET 只按当前 parseId 读取）。
-- **前端（`web/translator.js`）**：译文渲染在对应内容旁（块译文紧跟该块；选文译文在包含选文的块后，找不到时列表末尾），**同块多条译文按来源顺序排列（块译文在前）**；每条卡片展示**对应原文预览**（选文用服务端落盘的归一化源文本、块译文从解析内容取块文本，前 60 字符 + …，完整文本 title 悬浮），头部标注来源（内容块/选文）、目标语言、引擎模型与复用状态（「已有译文」chip + `data-reused`），可折叠；请求中（翻译中…）与失败状态可见，失败可就地重试；打开/翻页/重开时经 GET 取回当前页绑定译文就地恢复（恢复即标注复用）。组件零耦合：仅监听 `ParsePanel` 的 `BLOCKS_CHANGED_EVENT`（detail 携带 docId/page/parseId）与内容列表点击。
+- **前端（`web/translator.js`）**：译文渲染在对应内容旁（块译文紧跟该块；区域译文紧跟区域节点——即该区域全部原文之后，Issue #36；选文译文在包含选文的块后，找不到时列表末尾），**同锚点多条译文按来源顺序排列（块译文在前）**；每条卡片展示**对应原文预览**（选文用服务端落盘的归一化源文本、块译文从解析内容取块文本、区域译文取区域全部行级单元文本，前 60 字符 + …，完整文本 title 悬浮），头部标注来源（内容块/区域/选文）、目标语言、引擎模型与复用状态（「已有译文」chip + `data-reused`），可折叠；请求中（翻译中…）与失败状态可见，失败可就地重试；打开/翻页/重开时经 GET 取回当前页绑定译文就地恢复（恢复即标注复用）。组件零耦合：仅监听 `ParsePanel` 的 `BLOCKS_CHANGED_EVENT`（detail 携带 docId/page/parseId）与内容列表点击。
 - **删除译文**：已保存（done）译文卡片提供「删除」按钮（主动触发，无确认）→ DELETE 接口（与 POST 同键）→ 成功后就地移除、重开不再恢复；失败就地提示（不刷新整页，可重试）；删除与保存共用同文件串行链，落盘一致（只移除单条条目，不改存储结构/文件粒度）。
 - **边界**：翻译请求/取回同时作为客户端会话心跳（同 #6 语义）；未配置密钥时 503 + 界面明确提示「设置 MINIMAX_API_KEY 后重启服务」，阅读与查词不受影响；超长选文（>20000 字符）400。
 
@@ -164,12 +167,20 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 - **迟到响应防护（与 #8 防污染叠加）**：翻译请求时 + 落盘前双重校验 parseId 与当前页解析一致——重新解析替换后的旧翻译响应一律 409 丢弃、零写入；串行写链保证「校验时旧身份仍有效」的响应先落盘、随后被替换清除，不会残留孤儿文件。
 - **前端同步**（`web/parse-panel.js` / `web/translator.js`）：新解析成功前旧内容持续展示（不闪烁）；重解析期间状态条目「正在重新解析…/重新解析排队中…」（`reparse` 标记）；成功后按新 parseId 重拉内容，Translator 检测同页解析身份变化即作废在途请求、清空旧译文卡片（新解析译文空态，可重新翻译）；失败后状态条目展示原因与「重试重新解析」，旧内容与旧译文卡片保留。
 
+## 批量重新解析（Issue #36）
+
+阅读视图为当前打开的整份 PDF 提供两类批量操作（入口在解析面板头部批量区，未配置解析服务时隐藏）：
+
+- **仅解析失败页**（`POST /parse/retry-failed`）：严格选择因运行失败且**没有任何解析结果**的页（落盘记录 `status: failed`）置顶重试（显式解析语义：置顶 + 免 pacing，不被后续阅读位置重排降级）。**保留旧成果的失败页不在范围**（重新解析失败 → 记录仍 succeeded，状态端点以 `reparseFailed` 反馈）；**尚未解析页继续正常调度**（重试插队首、既有队列保持不变）。无失败页时返回空选择（界面短提示，零转换提交）。
+- **全部重新解析**（`POST /parse/reparse-all`）：全部页标记替换语义（`reparseSet`）后按「当前页 → 后续页 → 前置页」重建队列（与阅读位置重排同一规则，当前页豁免 pacing；非当前页为背景派发，受 pacing 约束）。**前端先经确认对话框**提示「成功替换的页面会清除其绑定旧译文（解析内容未变化时保留译文）；失败保留原解析与译文」，取消零请求。逐页成功后整体替换解析并清除旧绑定译文（沿用 #9 替换链路），失败保留旧成果（旧格式成果可通过重解析获得新展示）。
+- **批量进度**：批量状态按文档记录（`batches` 内存表：kind/total/completed/failed/pages），页任务结算时计入完成/失败计数；随 `GET /parse/progress` 的 `batch` 字段暴露（进度接口复用既有事件式刷新 + 8s 慢刷新节奏，不新增秒级轮询）。面板批量状态行展示「完成 x/y · 失败 n」，批量进行中按钮禁用、完成后保留最终计数；下一个批量操作或文档删除/会话到期时清除。当前页属于批量时拉起一次状态轮询，完成后就地刷新新内容。
+
 ## 成果包导出、导入与冲突处理（Issue #10）
 
-成果包 = 关联一致的成果快照（`server/bundle.js`）：已完成页的页解析（含内容块与资源）、按「页记录 parseId」绑定的译文、阅读位置、PDF 内容身份（sha256）与格式版本（`formatVersion: 1`）；不包含 PDF。文档名只是元数据，身份沿用内容身份。
+成果包 = 关联一致的成果快照（`server/bundle.js`）：已完成页的页解析（含内容块与资源——含 Issue #36 图片区域裁剪资源与布局数据）、按「页记录 parseId」绑定的译文（含区域译文）、阅读位置、PDF 内容身份（sha256）与格式版本（`formatVersion: 1`）；不包含 PDF。文档名只是元数据，身份沿用内容身份。
 
 - **导出快照一致性**：单页快照三步——① 读页记录确定 parseId → ② 按该 parseId 读绑定译文文件（**不扫 translations/ 目录**：#9 讨论过的残留文件不进包）→ ③ 复核页记录 parseId 未被并发替换；被替换则重取（有限次），仍不稳定以最后一次「页记录 + 按其 parseId 读取的译文」为准并标注 `stale`。后台解析/翻译写入期间导出不产生错配成果（页记录与译文彼此关联一致）。
-- **导入校验先行**：结构校验（kind、formatVersion——未知/更高版本拒绝、页记录 parseId 与 parse.parseId 一致、译文条目 id 与来源/语言一致、无重复页/重复译文）→ 内容身份校验（目标文档存在且 sha256 与包内一致，不符 409）→ 冲突盘点（已有 vs 缺失页，包内页码超出文档页数 400）。全部校验在任何写入之前完成——错误匹配零写入。
+- **导入校验先行**：结构校验（kind、formatVersion——未知/更高版本拒绝、页记录 parseId 与 parse.parseId 一致、译文条目 id 与来源/语言一致、区域译文 regionId 与 sourceKey 一致（Issue #36）、无重复页/重复译文）→ 内容身份校验（目标文档存在且 sha256 与包内一致，不符 409）→ 冲突盘点（已有 vs 缺失页，包内页码超出文档页数 400）。全部校验在任何写入之前完成——错误匹配零写入。
 - **parseId 以包内携带值为准**：导入不按 blocks 重算 sha256（JSON 序列化差异会造成身份漂移，导致译文绑定错位）；页记录以包内 parseId/blocks/meta 原样落盘（`ParseStore.importResult`，与 `saveResult` 相同的原子写 + 状态索引更新路径）。
 - **三选择写入语义**：覆盖 = 页解析 + 绑定译文整体替换（该 parseId 译文文件先清空再写入包内译文；被替换的本地旧 parseId 绑定译文随替换清除，与 #9 替换语义一致：先写新记录后清旧译文、清除失败仅记日志）；仅补缺 = 只写本地尚无解析成果的页（不触碰已有页的解析与译文）；取消 = 零写入（校验端点本身零写入，取消即不发起应用请求）。写入复用既有原子写与译文串行链，与运行时解析/翻译保存并发安全（串行链内合并，不丢条目）。
 - **恢复口径**：资源随内容块（图片 data URI）恢复；任一页写入成功即恢复包内阅读位置（`library.setProgress`，快照恢复语义覆盖本地当前值）；取消或零写入（仅补缺且无缺失）时不动本地位置。

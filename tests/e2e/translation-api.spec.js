@@ -7,6 +7,8 @@ import { startMockMinimax } from '../helpers/mock-minimax.js';
 
 const FIXTURE_A = path.resolve('tests/fixtures/sample-a.pdf');
 const PAGE3_DOC = path.resolve('tests/fixtures/docling/page-3.json');
+/** 带布局数据的解析结果（Issue #36 区域翻译：区域原文按行边界提取）。 */
+const LAYOUT_DOC = path.resolve('tests/fixtures/docling/layout-page.json');
 const TEST_KEY = 'test-key-123';
 
 /**
@@ -29,6 +31,8 @@ let parseId2;
 /** 第 3 页（page-3.json：标题/小节/列表/表格/图片/段落）。 */
 let parseId3;
 let page3Blocks;
+/** 第 4 页（layout-page.json：区域树布局数据，Issue #36 区域翻译用）。 */
+let parseId4;
 
 function translationsUrl(doc, page) {
   return `${service.base}/api/documents/${doc}/pages/${page}/translations`;
@@ -71,7 +75,7 @@ async function importFixtureA() {
 
 test.beforeAll(async () => {
   minimax = await startMockMinimax();
-  docling = await startMockDocling({ byPage: { 3: PAGE3_DOC } });
+  docling = await startMockDocling({ byPage: { 3: PAGE3_DOC, 4: LAYOUT_DOC } });
   service = await startService({
     env: {
       READEVA_DOCLING_URL: docling.base,
@@ -90,6 +94,8 @@ test.beforeAll(async () => {
   const page3 = await parsePageAndWait(docId, 3);
   parseId3 = page3.parseId;
   page3Blocks = page3.blocks;
+  const page4 = await parsePageAndWait(docId, 4);
+  parseId4 = page4.parseId;
 });
 
 test.afterAll(async () => {
@@ -626,4 +632,146 @@ test('未配置密钥：503 与明确提示，配置端点 configured=false', as
     await stopService(localService);
     await localDocling.close();
   }
+});
+
+/* ---------------- 区域翻译（Issue #36：整个区域翻译，绑定解析身份与区域） ---------------- */
+
+test('区域翻译：区域原文按行边界提取，绑定解析身份与区域，mock 收到逐行文本', async () => {
+  // r1（段落区域，2 个行级单元）：服务端按行级单元顺序以换行连接为区域源文本。
+  const callsBefore = minimax.chatCalls();
+  const res = await postTranslation(docId, 4, {
+    parseId: parseId4,
+    source: { kind: 'region', regionId: 'r1' },
+  });
+  expect(res.status).toBe(201);
+  const { reused, translation } = await res.json();
+  expect(reused).toBe(false);
+  expect(translation.sourceKind).toBe('region');
+  expect(translation.regionId).toBe('r1');
+  expect(translation.sourceKey).toBe('region:r1');
+  expect(translation.id).toBe('region:r1|zh');
+  expect(translation.parseId).toBe(parseId4);
+  expect(translation.targetLanguage).toBe('zh');
+  // 上游收到的文本保留原始行边界（两个行级单元以 \n 连接）。
+  expect(minimax.requests.at(-1).text).toBe(
+    'The reader organizes extracted text into layout\nregions with line level units preserved.',
+  );
+  expect(minimax.chatCalls()).toBe(callsBefore + 1);
+  // 译文内容与上游响应一致。
+  expect(translation.text).toBe(
+    `【译】The reader organizes extracted text into layout\nregions with line level units preserved.`,
+  );
+
+  // 取回列表包含区域译文；跨区域键隔离（r2 与 r1 各自独立保存）。
+  const r2 = await postTranslation(docId, 4, {
+    parseId: parseId4,
+    source: { kind: 'region', regionId: 'r2' },
+  });
+  expect(r2.status).toBe(201);
+  const { body: list } = await getTranslations(docId, 4);
+  expect(list.parseId).toBe(parseId4);
+  const regionIds = list.translations.filter((t) => t.sourceKind === 'region').map((t) => t.regionId);
+  expect(regionIds).toEqual(['r1', 'r2']);
+});
+
+test('区域翻译复用：同一区域重复请求 200 reused 零上游调用；删除后可重新翻译', async () => {
+  const callsBefore = minimax.chatCalls();
+  const again = await postTranslation(docId, 4, {
+    parseId: parseId4,
+    source: { kind: 'region', regionId: 'r1' },
+  });
+  expect(again.status).toBe(200);
+  expect((await again.json()).reused).toBe(true);
+  expect(minimax.chatCalls()).toBe(callsBefore); // 复用零上游调用
+
+  // 删除区域译文（与 POST 同键）→ 200；GET 不再返回；重新翻译 201。
+  const del = await fetch(translationsUrl(docId, 4), {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ parseId: parseId4, source: { kind: 'region', regionId: 'r1' } }),
+  });
+  expect(del.status).toBe(200);
+  const { body: afterDelete } = await getTranslations(docId, 4);
+  expect(afterDelete.translations.some((t) => t.sourceKind === 'region' && t.regionId === 'r1')).toBe(false);
+  const again2 = await postTranslation(docId, 4, {
+    parseId: parseId4,
+    source: { kind: 'region', regionId: 'r1' },
+  });
+  expect(again2.status).toBe(201);
+  expect(minimax.chatCalls()).toBe(callsBefore + 1);
+});
+
+test('区域翻译校验：未知区域/无文字区域/无布局数据/缺 regionId 400；parseId 不符 409', async () => {
+  const callsBefore = minimax.chatCalls();
+  const cases = [
+    [{ parseId: parseId4, source: { kind: 'region', regionId: 'r99' } }, 400], // 未知区域
+    [{ parseId: parseId4, source: { kind: 'region', regionId: 'r6' } }, 400], // 被丢弃预测区域无文字
+    [{ parseId: parseId4, source: { kind: 'region' } }, 400], // 缺 regionId
+    [{ parseId: parseId4, source: { kind: 'region', regionId: '' } }, 400],
+    [{ parseId: parseId4, source: { kind: 'region', regionId: 'bad id!' } }, 400], // 非法字符
+  ];
+  for (const [data, expected] of cases) {
+    const res = await postTranslation(docId, 4, data);
+    expect(res.status, JSON.stringify(data)).toBe(expected);
+    expect((await res.json()).error).toBeTruthy();
+  }
+  // 第 1 页为旧版解析成果（无布局数据）：无法按区域定位文字（400，不触发翻译调用）。
+  const noLayout = await postTranslation(docId, 1, {
+    parseId: parseId1,
+    source: { kind: 'region', regionId: 'r0' },
+  });
+  expect(noLayout.status).toBe(400);
+  // parseId 与当前页解析不一致：与块/选文同语义 409。
+  const stale = await postTranslation(docId, 4, {
+    parseId: parseId3,
+    source: { kind: 'region', regionId: 'r1' },
+  });
+  expect(stale.status).toBe(409);
+  // 未解析页：无可绑定的解析身份。
+  const idle = await postTranslation(docId, 8, {
+    parseId: parseId4,
+    source: { kind: 'region', regionId: 'r1' },
+  });
+  expect(idle.status).toBe(409);
+  // 以上校验全部未触发翻译调用。
+  expect(minimax.chatCalls()).toBe(callsBefore);
+});
+
+test('区域翻译防污染：解析替换期间返回的旧区域译文响应不写入新解析', async () => {
+  // 第 4 页（布局数据）已有解析；发起慢区域翻译（mock 延迟 1.5s），不立即等待。
+  const callsBefore = minimax.chatCalls();
+  minimax.setDelay(1500);
+  const pending = postTranslation(docId, 4, {
+    parseId: parseId4,
+    source: { kind: 'region', regionId: 'r3' },
+  });
+  await expect.poll(async () => minimax.chatCalls(), { timeout: 5000 }).toBe(callsBefore + 1);
+
+  // 翻译在途期间重新解析第 4 页（外部删除记录 → 用不同 DoclingDocument 重新解析）。
+  fs.rmSync(path.join(service.dataDir, 'parses', docId, 'page-4.json'), { force: true });
+  docling.setBehavior([{ mode: 'success', document: PAGE3_DOC }]);
+  await fetch(`${service.base}/api/documents/${docId}/pages/4/parse`, { method: 'POST' });
+  await expect
+    .poll(async () => {
+      const res = await fetch(`${service.base}/api/documents/${docId}/pages/4/parse`);
+      return (await res.json()).status;
+    })
+    .toBe('succeeded');
+  const resultRes = await fetch(`${service.base}/api/documents/${docId}/pages/4/parse/result`);
+  const newParseId = (await resultRes.json()).parse.parseId;
+  expect(newParseId).not.toBe(parseId4);
+
+  // 旧解析期间发起的区域翻译请求返回：不写入新解析（409，零写入）。
+  const late = await pending;
+  expect(late.status).toBe(409);
+  expect((await late.json()).error).toBe('page parse replaced during translation');
+
+  // 新解析下没有任何绑定译文；新解析的译文文件不存在（零写入）。
+  const { body: list } = await getTranslations(docId, 4);
+  expect(list.parseId).toBe(newParseId);
+  expect(list.translations).toEqual([]);
+  expect(fs.existsSync(path.join(service.dataDir, 'translations', docId, `${newParseId}.json`))).toBe(false);
+
+  minimax.setDelay(0);
+  docling.setBehavior(null);
 });

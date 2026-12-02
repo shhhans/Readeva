@@ -163,15 +163,35 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 4 | 删除后重新打开书库及重启不恢复 | 服务级：同数据目录重启 → 列表不含已删文档、元数据端点 404、磁盘成果不回来；未删文档成果照常保留；同内容重新导入为全新空文档（无残留解析/译文/位置——孤儿落盘文件不存在）。浏览器级：全新会话重开书库仍无该文档 |
 | 5 | 端点与成果包联动 | 服务级：删除后 18 个文档级端点逐一 404（元数据/副本/进度 GET+PUT/整本进度/会话/解析请求/状态/结果/重解析/阅读优先级/译文 GET+POST+DELETE/成果包导出/校验/导入/重复删除）；成果包导出/校验/导入 404（与 #10 联动） |
 
+### 阅读器图片、翻译与成果生命周期（Issue #36）
+
+新增/扩展文件：`tests/e2e/region-tree.spec.js`（图片区域 + 区域翻译 + 重启恢复扩展）、`tests/e2e/translation-api.spec.js`（区域来源扩展）、`tests/e2e/batch-api.spec.js`、`tests/e2e/batch-browser.spec.js`、`tests/e2e/bundle-api.spec.js`（区域译文往返扩展）、`tests/fixtures/docling/layout-page.json`（图片区域图注单元）。
+
+| # | 验收标准 | 用例与关键断言 |
+| --- | --- | --- |
+| 1 | 图片区域显示原页裁剪图，可展开图中文字，支持查词与双向定位 | 浏览器（region-tree.spec）：图片区域裁剪图（`img.parse-image`，data URI）随区域展示；图中文字默认折叠（`data-collapsed=true`，单元在 DOM 但不可见，原页图注覆盖框照常渲染）；展开后点击文字单元 → 原页对应文字框选中；双击图中文字 → 工具条查词 → ECDICT 命中；折叠回后点击原页图注框 → 自动展开该层并定位；区域头提供区域翻译入口。「无映射图片区域（矢量图情形）」：无 image block/内嵌裁剪的区域（r7）由服务端按区域原始框生成原页裁剪并展示（naturalWidth/Height ≈ bbox×2.0），无占位降级 |
+| 2 | 保留选词查词与跨行选文翻译，增加整个区域翻译；区域原文保留行边界，译文位于全部原文之后 | 浏览器：区域头「翻译」→ 区域译文卡片紧跟区域节点（全部原文之后），来源标注「区域」，原文预览 title 保留换行连接的两行原文；复用（再次点击零新卡片）；跨行选文翻译（既有能力）与查词（既有能力）照常；服务级（translation-api.spec）：区域源文本 = 行级单元按顺序换行连接（mock 收到逐行文本）；跨区域键隔离 |
+| 3 | 区域译文严格绑定解析身份及区域，对应译文复用，延迟旧响应不得写入新解析 | 服务级：区域译文 entry 绑定 parseId/regionId/sourceKey=`region:<id>`；重复请求 200 reused 零上游调用；未知区域/无文字区域/无布局数据/缺 regionId 400；parseId 不符 409；防污染：慢区域翻译在途 → 解析替换 → 迟到响应 409 零写入（新 parseId 无译文文件） |
+| 4 | 文字、原始区域、归属、裁剪资源及译文自动保存，重启后恢复 | 服务级：layout 随页记录落盘（`parse-api.spec.js` 断言 regions/textUnits 含图片区域图注 + 磁盘记录 + 服务端生成裁剪 `region.crop` 落盘、不参与 parseId）；浏览器：重启服务后区域树/裁剪图（块内嵌与服务端生成 r7 逐字节同源）/区域译文（「已有译文」chip、卡片仍在全部原文之后）完整恢复，parseId/updatedAt 不变；真实环境：6 页布局 + 裁剪 + 区域译文重启恢复（零重新解析） |
+| 5 | 成果包含新展示所需全部数据；导出导入后恢复图文、归属、定位及翻译，遵守 PDF 身份校验和冲突处理 | 服务级（bundle-api.spec）：包内页条目含 layout（区域/单元/归属）与图片裁剪资源（块内嵌 + 服务端生成 crop）、区域译文（regionId/sourceKey 一致性）；区域译文结构非法（缺 regionId/非法 regionId/sourceKey 不一致）400 零写入；清空后仅补缺导入 → 布局/裁剪（r7 crop 逐字节）/区域译文/parseId 恢复；身份校验与冲突处理沿用既有用例 |
+| 6 | 当前打开的整份 PDF 提供“仅解析失败页”和“全部重新解析” | 浏览器（batch-browser.spec）：阅读视图面板批量区两入口可见（未配置解析服务时隐藏）；服务级（batch-api.spec）：两端点可用 |
+| 7 | 仅解析失败页严格选择运行失败且无任何结果的页；保留旧成果的失败页不在范围；尚未解析页继续正常调度 | 服务级：succeeded/重解析失败（记录仍 succeeded）/idle 页均不入选，仅 failed 记录页入选（`retriedPages`）；转换提交仅该页；失败页置顶重试且既有调度队列保持（提交顺序断言）；浏览器：无失败页时明确反馈 + 零转换提交 |
+| 8 | 全部重新解析前提示清除旧译文；沿用当前页优先调度，显示完成数量及失败页数 | 浏览器：确认对话框含「清除旧译文」提示，取消零请求（请求跟踪）；确认后批量状态行「全部重新解析：完成 x/y · 失败 n」；服务级：提交顺序 = 当前页 → 后续 → 前置（并发 1 严格序列）；进度接口 `batch` 字段（completed/failed/done） |
+| 9 | 逐页新解析成功后整体替换并清除绑定旧译文，失败保留旧成果；旧格式成果可通过重解析获得新展示 | 服务级：reparse-all 后 parseId 变化、旧译文文件真删、新解析译文空态可重译；失败页保留旧成果（记录仍 succeeded + `reparseFailed` 反馈）且批量失败页数 +1；解除注入重跑成功替换（旧成果可升级）；**解析身份不变（相同内容）时绑定译文保留**（`batch-api.spec.js`「解析身份不变（相同内容）时绑定译文保留」——与既有 #9 约定一致，#34 明示「遵守既有产品约定」，无规格冲突）；浏览器：批量重解析后当前页自动刷新新内容 + 旧译文卡片清除；重解析失败页旧内容保留 + 重试入口 |
+| 10 | 沿用浏览器完整流程及既有翻译、成果包和重解析测试先例，验证图文阅读、查询翻译、保存重启、成果包往返、两类批量操作及失败保留 | 浏览器用例（batch-browser.spec 5 例 + region-tree.spec 图片/区域翻译/重启恢复）+ 既有全部回归（184 用例）全绿 |
+| 11 | 服务公开接口补充验证失败页筛选、优先级、进度、成果一致性及延迟结果身份，不断言内部调用顺序 | 服务级全部基于 mock 记录的真实提交顺序与公开接口（retriedPages/batch/progress/转换提交序）；延迟身份：慢翻译在途 + reparse-all 替换 → 409 零写入；批量接口参数校验（404/503/400） |
+| 12 | 使用已有真实 Docling 环境及实际 PDF 代表页验证完整流程，记录结果 | `scripts/verify-real-docling.mjs` 扩展：CUDA 实际使用证据（resolved device）、**全部有效位置图片区域的原页裁剪断言**（块内嵌或服务端生成，缺一即失败）、区域翻译真实 MiniMax 调用（+复用+重启恢复）、代表页子集全部重新解析（批量进度）与仅解析失败页空选择、成果包往返（布局+区域译文+裁剪资源）、浏览器裁剪图展示与截图留档；结果记录见 PR |
+
 ## 真实 Docling 与 MiniMax 接入验证
 
-非自动化层，验收时以真实服务执行。**Docling**（脚本已入库：需设置环境变量 `READEVA_VERIFY_PYTHON` 与 `READEVA_VERIFY_PDF`，仓库根目录运行 `node scripts/verify-real-docling.mjs`，结果记录见 PR 描述）。**MiniMax（Issue #8）**：`node scripts/verify-real-minimax.mjs`（需环境变量 `MINIMAX_API_KEY`——中国站密钥，以及 `READEVA_VERIFY_PYTHON`、`READEVA_VERIFY_PDF`；脚本以默认中国站地址 `https://api.minimax.cn/v1`、固定模型 MiniMax-M3.1-Flash 真实调用，导入指定 PDF 解析代表页，真实翻译块+选文、验证复用与重启恢复、浏览器真实链路截图留档 `.tmp/real-minimax-panel.png`；退出时 `await taskkill /PID <pid> /T /F` 杀整棵进程树、探测 5001/8899 健康端口已不可达并清理临时目录，无残留进程）。脚本不打印、不落盘密钥。结果记录见 PR 描述。脚本退出清理自证（Windows）：启动时由必填环境变量 `READEVA_VERIFY_PYTHON` 指定 docling 环境 python 可执行文件（无本机硬编码回退路径），成功与异常退出路径均通过 `scripts/lib/proc.mjs` 执行 `await taskkill /PID <pid> /T /F` 杀整棵进程树、等待子进程 exit（8s 超时）、探测 5001/8899 健康端口已不可达并在 `finally` 中删除 `os.tmpdir()/readeva-real-*` 临时目录，防止 uvicorn 孙进程（~2GB）与临时文件残留；端口仍可达时打警告（可能是外部遗留进程）：
+非自动化层，验收时以真实服务执行。**Docling**（脚本已入库：需设置环境变量 `READEVA_VERIFY_PYTHON` 与 `READEVA_VERIFY_PDF`，仓库根目录运行 `node scripts/verify-real-docling.mjs`，结果记录见 PR 描述；Issue #36 扩展：CUDA 实际使用证据、图片区域裁剪资源、区域翻译真实 MiniMax 调用与重启恢复、代表页子集两类批量重新解析、成果包往返）。**MiniMax（Issue #8）**：`node scripts/verify-real-minimax.mjs`（需环境变量 `MINIMAX_API_KEY`——中国站密钥，以及 `READEVA_VERIFY_PYTHON`、`READEVA_VERIFY_PDF`；脚本以默认中国站地址 `https://api.minimax.cn/v1`、固定模型 MiniMax-M3.1-Flash 真实调用，导入指定 PDF 解析代表页，真实翻译块+选文、验证复用与重启恢复、浏览器真实链路截图留档 `.tmp/real-minimax-panel.png`；退出时 `await taskkill /PID <pid> /T /F` 杀整棵进程树、探测 5001/8899 健康端口已不可达并清理临时目录，无残留进程）。脚本不打印、不落盘密钥。结果记录见 PR 描述。脚本退出清理自证（Windows）：启动时由必填环境变量 `READEVA_VERIFY_PYTHON` 指定 docling 环境 python 可执行文件（无本机硬编码回退路径），成功与异常退出路径均通过 `scripts/lib/proc.mjs` 执行 `await taskkill /PID <pid> /T /F` 杀整棵进程树、等待子进程 exit（8s 超时）、探测 5001/8899 健康端口已不可达并在 `finally` 中删除 `os.tmpdir()/readeva-real-*` 临时目录，防止 uvicorn 孙进程（~2GB）与临时文件残留；端口仍可达时打警告（可能是外部遗留进程）：
 
 1. 启动解析服务：`conda run -n readeva python -m uvicorn docling_service.main:app --host 127.0.0.1 --port 5001`（conda 环境 `readeva`，docling 2.153.0）。
 2. 启动 Readeva 服务：`npm start -- --docling-url http://127.0.0.1:5001`。
 3. 导入 Hans 指定 PDF「Inflight Service Manual - Chapter 3 Business Service.pdf」（215 页），解析代表页：状态流转成功；标题/段落/列表/表格/图片资源按阅读顺序返回（第 15 页含全部五类内容块）；全部块带可用位置。
 4. 重启 Readeva 服务：已完成页状态/parseId/完成时间不变，解析服务零新增转换请求（不重新解析）。
 5. 浏览器打开阅读视图：右侧面板展示真实解析内容（截图留档 `.tmp/real-docling-panel.png`）。
+6. Issue #36 扩展验证：Docling 启动行 `resolved_device=cuda:0`（默认 device=auto 实际使用 CUDA）；**全部有效位置图片区域的原页裁剪**（块内嵌或服务端按区域原始框生成，逐区域断言）；区域翻译真实 MiniMax 调用（多行区域 → 201，复用 200，重启恢复）；代表页子集（原页内容不变临时子集 PDF）全部重新解析（批量进度 completed=6/failed=0，当前页优先）与仅解析失败页（无失败页 → 空选择）；成果包导出 → 清空 → 导入恢复（布局数据/裁剪资源/区域译文）；浏览器图片区域裁剪图展示（截图）。
 
 解析输出质量（内容准确性）由解析项目负责，本项目只验证结果消费、展示与保存恢复。
 

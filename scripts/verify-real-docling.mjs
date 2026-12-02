@@ -1,18 +1,26 @@
 /**
- * 真实 Docling 接入验证（验收第 5 条 + Issue #35 布局验收 12）。
+ * 真实 Docling 接入验证（验收第 5 条 + Issue #35 布局验收 12 + Issue #36 全流程）。
  *
  * 流程：
- *  1. 启动 docling_service（READEVA_VERIFY_PYTHON 指向的 python + uvicorn）
+ *  1. 启动 docling_service（READEVA_VERIFY_PYTHON 指向的 python + uvicorn，device=auto）
  *  2. 启动 Readeva 服务（--docling-url 指向解析服务）
  *  3. 导入 READEVA_VERIFY_PDF 指定的 PDF
- *  4. 解析代表页（标题/概述/要点/图文页），校验状态流转、结构化结果与
+ *  4. 解析代表页（标题/概述/要点/图文页），校验状态流转、结构化结果、
  *     Issue #35 布局契约（原始区域保留、行级文字单元、表格文字提取、坐标归属）
- *  5. 重启 Readeva 服务：已完成页直接恢复（含布局数据）、解析身份不变、解析服务零新增请求
- *  6. 浏览器打开阅读视图：右侧面板展示区域树/双层覆盖框（截图留档）
+ *     与 Issue #36 图片区域裁剪资源（picture 区域映射图片块内嵌原页裁剪 data URI）；
+ *     验证 Docling 解析后的实际 device 为 CUDA（默认 auto）
+ *  4.5 区域翻译（真实 MiniMax）：多行区域按行边界提取 → 真实译文自动保存 + 复用
+ *  5. 重启 Readeva 服务：已完成页直接恢复（含布局数据）、解析身份不变、解析服务
+ *     零新增请求；区域译文随解析身份恢复
+ *  6. 浏览器打开阅读视图：右侧面板展示区域树/双层覆盖框/图片区域裁剪图（截图留档）
+ *  7. 批量重新解析（代表页子集 PDF）：全部重新解析（当前页优先 + 批量进度）+
+ *     仅解析失败页（无失败页 → 空选择）；成果包导出 → 清空 → 导入恢复
+ *     （布局数据/裁剪资源/区域译文）
  *
  * 环境变量（必需）：
  *  - READEVA_VERIFY_PYTHON: docling 环境 python 可执行文件路径
  *  - READEVA_VERIFY_PDF: 待验收 PDF 文件路径
+ *  - MINIMAX_API_KEY: 中国站密钥（区域翻译真实调用；不打印、不落盘）
  *
  * 运行（仓库根目录）：node scripts/verify-real-docling.mjs
  */
@@ -133,6 +141,53 @@ function verifyLayout(parse, { page }) {
     tableEvidence = `table region ${tableRegion.id}: ${tableUnits.length} units cover all ${flat.length} grid cells`;
   }
 
+  // 图片区域裁剪资源（Issue #36）：有效位置的图片区域必须携带原页裁剪——映射图片块
+  // 内嵌 data URI（Docling 裁剪）或服务端按区域原始框生成的 region.crop（矢量图等）。
+  // 仅位置无效（缺 bbox/退化）允许无裁剪（占位降级）。
+  const cropRegions = regions
+    .filter((r) => r.label === 'picture')
+    .map((r) => {
+      const imageBlock = (r.blockIds ?? [])
+        .map((id) => parse.blocks.find((b) => b.id === id))
+        .find((b) => b?.kind === 'image');
+      return { region: r, imageBlock };
+    });
+  const validRegions = cropRegions.filter(({ region }) => {
+    const bbox = region.bbox;
+    if (
+      !bbox ||
+      ![bbox.l, bbox.t, bbox.r, bbox.b].every((v) => typeof v === 'number' && Number.isFinite(v))
+    ) {
+      return false;
+    }
+    return bbox.r > bbox.l && (bbox.coordOrigin === 'BOTTOMLEFT' ? bbox.t > bbox.b : bbox.b > bbox.t);
+  });
+  let cropEvidence = 'no picture region on page';
+  let withCrop = 0;
+  for (const { region, imageBlock } of cropRegions) {
+    const blockUri = imageBlock?.image?.uri ?? '';
+    const regionUri = region.crop?.uri ?? '';
+    const hasCrop = blockUri.startsWith('data:image/') || regionUri.startsWith('data:image/');
+    const valid = validRegions.some(({ region: r }) => r.id === region.id);
+    if (!valid) {
+      log(`page ${page} WARNING: picture region ${region.id} has invalid position (placeholder by contract)`);
+      continue;
+    }
+    if (!hasCrop) {
+      throw new Error(
+        `page ${page}: picture region ${region.id} with valid position has no original-page crop (AC1 gap)`,
+      );
+    }
+    withCrop += 1;
+    const source = blockUri.startsWith('data:image/') ? 'docling-embedded' : 'server-generated';
+    cropEvidence = `picture region ${region.id}: crop data URI (${source}, ${Math.round(
+      (blockUri || regionUri).length / 1024,
+    )}KB)`;
+  }
+  if (validRegions.length > 0 && withCrop < validRegions.length) {
+    throw new Error(`page ${page}: picture regions with crop ${withCrop}/${validRegions.length} (AC1 gap)`);
+  }
+
   const evidence = {
     page,
     regions: regions.length,
@@ -145,9 +200,44 @@ function verifyLayout(parse, { page }) {
     unassignedUnits: units.filter((u) => !u.regionId).length,
     assignedUnitsIntersectingRegion: assigned > 0 ? `${intersecting}/${assigned}` : 'n/a',
     table: tableEvidence,
+    pictureCrop: cropEvidence,
   };
   log(`page ${page} layout: ${JSON.stringify(evidence)}`);
   return evidence;
+}
+
+/**
+ * 找到适合区域翻译的代表区域：区域内 ≥2 个非空行级文字单元（验证区域原文
+ * 按行边界提取），且属于正文层。返回 { page, region, parseId }。
+ */
+function pickRegionForTranslation(pages) {
+  for (const { page, parse } of pages) {
+    const layout = parse.layout;
+    if (!layout) continue;
+    const units = layout.textUnits ?? [];
+    const region = (layout.regions ?? []).find(
+      (r) =>
+        r.layer === 'body' && units.filter((u) => u.regionId === r.id && (u.text ?? '').trim()).length >= 2,
+    );
+    if (region) return { page, region: region.id, parseId: parse.parseId };
+  }
+  return null;
+}
+
+/**
+ * 从整本真实 PDF 中抽取代表页子集（保持原页内容不变，仅用于批量重新解析的
+ * 可控规模；临时文件，退出清理）。返回子集 PDF 字节。
+ */
+async function extractSubsetPdf(sourceBytes, pages) {
+  const { PDFDocument } = await import('pdf-lib');
+  const source = await PDFDocument.load(sourceBytes, { ignoreEncryption: true, updateMetadata: false });
+  const subset = await PDFDocument.create();
+  const copied = await subset.copyPages(
+    source,
+    pages.map((p) => p - 1),
+  );
+  for (const page of copied) subset.addPage(page);
+  return { bytes: await subset.save(), pageCount: subset.getPageCount() };
 }
 
 async function main() {
@@ -205,6 +295,7 @@ async function main() {
     const parseIds = {};
     const parseMeta = {};
     const layoutEvidence = {};
+    const parsedPages = [];
     for (const page of PAGES) {
       const startRes = await requestJson(base, `/api/documents/${docId}/pages/${page}/parse`, {
         method: 'POST',
@@ -251,9 +342,67 @@ async function main() {
         `noPos=${missingPos}`,
       );
 
-      // ---- Issue #35 布局验证：原始框保留 / 行级单元 / 表格文字 / 坐标归属 ----
+      // ---- Issue #35 布局验证：原始框保留 / 行级单元 / 表格文字 / 坐标归属 / 图片裁剪 ----
       layoutEvidence[page] = verifyLayout(parse, { page });
+      parsedPages.push({ page, parse });
     }
+
+    // CUDA 实际使用证据（AC12：默认 device=auto，验证 Docling 解析后的实际 device）。
+    const configLine = /\[docling_service\][^\n]*/.exec(doclingSink.out)?.[0] ?? '';
+    log(`docling config: ${configLine.trim()}`);
+    const resolvedDevice = /\(resolved:\s*([^\s)]+)\)/.exec(configLine)?.[1] ?? '';
+    if (!resolvedDevice.toLowerCase().includes('cuda')) {
+      throw new Error(
+        `CUDA not in use: resolved_device=${resolvedDevice || 'unknown'} (${configLine.trim()})`,
+      );
+    }
+
+    // 4.5 区域翻译（Issue #36，真实 MiniMax）：多行区域按行边界提取 → 真实译文
+    // 自动保存；重复请求直接复用。
+    const regionTarget = pickRegionForTranslation(parsedPages);
+    if (!regionTarget) throw new Error('no multi-line body region found for region translation');
+    log(
+      `region translation target: page ${regionTarget.page} region ${regionTarget.region} (parseId ${regionTarget.parseId.slice(0, 12)}…)`,
+    );
+    const translateStart = await requestJson(
+      base,
+      `/api/documents/${docId}/pages/${regionTarget.page}/translations`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          parseId: regionTarget.parseId,
+          source: { kind: 'region', regionId: regionTarget.region },
+        }),
+      },
+    );
+    if (translateStart.status !== 201) {
+      throw new Error(
+        `region translation failed: ${translateStart.status} ${JSON.stringify(translateStart.body).slice(0, 300)}`,
+      );
+    }
+    const regionTranslation = translateStart.body.translation;
+    log(
+      `region translation saved: id=${regionTranslation.id} model=${regionTranslation.model} text=${regionTranslation.text.slice(0, 60).replace(/\n/g, '␤')}…`,
+    );
+    const reuseRes = await requestJson(
+      base,
+      `/api/documents/${docId}/pages/${regionTarget.page}/translations`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          parseId: regionTarget.parseId,
+          source: { kind: 'region', regionId: regionTarget.region },
+        }),
+      },
+    );
+    if (reuseRes.status !== 200 || reuseRes.body.reused !== true) {
+      throw new Error(
+        `region translation reuse failed: ${reuseRes.status} ${JSON.stringify(reuseRes.body).slice(0, 200)}`,
+      );
+    }
+    log('region translation reuse OK (200 reused, no upstream call)');
 
     // 5. restart Readeva service → 已完成页直接恢复，不重新解析
     await killAndWait(readeva.proc, { label: 'readeva（重启前旧实例）', log });
@@ -290,6 +439,18 @@ async function main() {
         throw new Error(`page ${page}: layout data not restored after restart`);
       }
     }
+    // Issue #36：区域译文随解析身份重启恢复。
+    const restoredList = await requestJson(
+      base,
+      `/api/documents/${docId}/pages/${regionTarget.page}/translations`,
+    );
+    const restoredRegionEntry = (restoredList.body.translations ?? []).find(
+      (t) => t.sourceKind === 'region' && t.regionId === regionTarget.region,
+    );
+    if (!restoredRegionEntry || restoredRegionEntry.text !== regionTranslation.text) {
+      throw new Error('region translation not restored after restart');
+    }
+    log(`region translation restored after restart (region ${restoredRegionEntry.regionId})`);
     const convertsBefore = (doclingSink.out + doclingSink.err).match(/convert\/file\/async/g)?.length ?? 0;
     if (convertsBefore > 0) {
       log(`docling service saw ${convertsBefore} convert request(s) total (all pre-restart)`);
@@ -359,11 +520,157 @@ async function main() {
     );
     log(`linkage: hover region ${firstBlockId} → page region box highlighted`);
 
+    // 8. 图片区域（Issue #36）：导航到带图片区域的代表页 → 原页裁剪图 + 可展开图中文字。
+    const cropPages = PAGES.filter((p) => layoutEvidence[p]?.pictureCrop?.startsWith('picture region'));
+    if (cropPages.length === 0) {
+      throw new Error('no picture region with embedded crop on any representative page (Issue #36)');
+    }
+    const cropPage = cropPages[0];
+    await page.fill('#page-input', String(cropPage));
+    await page.press('#page-input', 'Enter');
+    await page.waitForFunction(
+      () => document.querySelector('#page-overlay .page-region-box') !== null,
+      null,
+      {
+        timeout: 20_000,
+      },
+    );
+    const cropImgCount = await page.locator('#parse-content .parse-region img.parse-image').count();
+    if (cropImgCount === 0) {
+      throw new Error(`page ${cropPage}: no crop image rendered in picture region`);
+    }
+    const imageTextLayer = page.locator('.parse-image-text').first();
+    if (await imageTextLayer.count()) {
+      const collapsed = await imageTextLayer.getAttribute('data-collapsed');
+      log(
+        `image region: cropImgs=${cropImgCount} imageTextLayer=${collapsed === 'true' ? 'collapsed (expandable)' : 'expanded'}`,
+      );
+    } else {
+      log(`image region: cropImgs=${cropImgCount} (no extracted text units in picture region)`);
+    }
+
     fs.mkdirSync(path.join(REPO, '.tmp'), { recursive: true });
     await page.screenshot({ path: path.join(REPO, '.tmp', 'real-docling-panel.png'), fullPage: false });
     log('screenshot saved: .tmp/real-docling-panel.png');
     await browser.close();
     browser = null;
+
+    // 9. 批量重新解析（Issue #36）与成果包往返（真实解析数据）：
+    //    代表页子集（原页内容不变）→ 全部重新解析（当前页优先）→ 批量进度；
+    //    仅解析失败页（无失败页 → 空选择）；成果包含区域译文/裁剪资源 → 清空后导入恢复。
+    const subset = await extractSubsetPdf(pdfBytes, PAGES);
+    const subsetImport = await requestJson(base, '/api/documents/import', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/pdf',
+        'x-filename': encodeURIComponent(`representative-pages-${PAGES.length}.pdf`),
+      },
+      body: subset.bytes,
+    });
+    if (subsetImport.status !== 201) {
+      throw new Error(
+        `subset import failed: ${subsetImport.status} ${JSON.stringify(subsetImport.body).slice(0, 200)}`,
+      );
+    }
+    const subsetDocId = subsetImport.body.document.id;
+    if (subsetImport.body.document.pageCount !== PAGES.length) {
+      throw new Error(`subset pageCount mismatch: ${subsetImport.body.document.pageCount}`);
+    }
+    log(`subset doc imported: ${PAGES.length} representative pages (id ${subsetDocId.slice(0, 12)}…)`);
+
+    const batchStart = await requestJson(base, `/api/documents/${subsetDocId}/parse/reparse-all`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ page: 1 }),
+    });
+    if (batchStart.status !== 202 || batchStart.body.batch?.kind !== 'reparse-all') {
+      throw new Error(
+        `reparse-all start failed: ${batchStart.status} ${JSON.stringify(batchStart.body).slice(0, 200)}`,
+      );
+    }
+    log(`reparse-all started: total=${batchStart.body.batch.total} (current page 1 first)`);
+    const batchFinal = await waitUntil(
+      async () => {
+        const res = await requestJson(base, `/api/documents/${subsetDocId}/parse/progress`);
+        const batch = res.body.batch;
+        if (batch?.done) return batch;
+        const done = res.body.succeeded;
+        if (done % 2 === 0)
+          log(`reparse-all progress: completed=${batch?.completed} failed=${batch?.failed}`);
+        return null;
+      },
+      600_000,
+      'reparse-all batch',
+      5_000,
+    );
+    if (batchFinal.completed !== PAGES.length || batchFinal.failed !== 0) {
+      throw new Error(`reparse-all batch mismatch: ${JSON.stringify(batchFinal)}`);
+    }
+    const subsetProgress = await requestJson(base, `/api/documents/${subsetDocId}/parse/progress`);
+    if (subsetProgress.body.succeeded !== PAGES.length) {
+      throw new Error(`subset pages not all succeeded: ${JSON.stringify(subsetProgress.body).slice(0, 200)}`);
+    }
+    log(
+      `reparse-all batch OK: completed=${batchFinal.completed}/${batchFinal.total} failed=${batchFinal.failed}`,
+    );
+
+    const retryRes = await requestJson(base, `/api/documents/${subsetDocId}/parse/retry-failed`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    if (retryRes.status !== 200 || retryRes.body.retriedPages.length !== 0) {
+      throw new Error(
+        `retry-failed unexpected selection: ${retryRes.status} ${JSON.stringify(retryRes.body).slice(0, 200)}`,
+      );
+    }
+    log('retry-failed OK: no run-failed pages → empty selection');
+
+    // 成果包往返（主文档，真实解析 + 区域译文）：导出 → 清空成果 → 仅补缺导入恢复。
+    const bundleRes = await requestJson(base, `/api/documents/${docId}/bundle`);
+    if (bundleRes.status !== 200) throw new Error(`bundle export failed: ${bundleRes.status}`);
+    const bundle = bundleRes.body;
+    const bundleRegionEntries = bundle.pages
+      .flatMap((p) => p.translations ?? [])
+      .filter((t) => t.sourceKind === 'region');
+    if (bundleRegionEntries.length === 0) throw new Error('bundle missing region translation');
+    const bundleLayoutPages = bundle.pages.filter((p) => p.parse.layout?.regions?.length > 0).length;
+    log(
+      `bundle exported: pages=${bundle.pages.length} regionTranslations=${bundleRegionEntries.length} layoutPages=${bundleLayoutPages}`,
+    );
+    await fs.promises.rm(path.join(dataDir, 'parses', docId), { recursive: true, force: true });
+    await fs.promises.rm(path.join(dataDir, 'translations', docId), { recursive: true, force: true });
+    const importRes = await requestJson(base, `/api/documents/${docId}/bundle/import?mode=missing`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(bundle),
+    });
+    if (importRes.status !== 200 || importRes.body.writtenPages.length !== bundle.pages.length) {
+      throw new Error(
+        `bundle import failed: ${importRes.status} ${JSON.stringify(importRes.body).slice(0, 200)}`,
+      );
+    }
+    const afterImport = await requestJson(
+      base,
+      `/api/documents/${docId}/pages/${regionTarget.page}/parse/result`,
+    );
+    if (afterImport.body.parse.parseId !== regionTarget.parseId) {
+      throw new Error('bundle import: parseId mismatch after restore');
+    }
+    if (!afterImport.body.parse.layout?.regions?.length) {
+      throw new Error('bundle import: layout data not restored');
+    }
+    const afterImportList = await requestJson(
+      base,
+      `/api/documents/${docId}/pages/${regionTarget.page}/translations`,
+    );
+    const restoredAfterImport = (afterImportList.body.translations ?? []).find(
+      (t) => t.sourceKind === 'region' && t.regionId === regionTarget.region,
+    );
+    if (!restoredAfterImport) throw new Error('bundle import: region translation not restored');
+    log(
+      `bundle round trip OK: ${importRes.body.writtenPages.length} pages restored (layout + region translations)`,
+    );
 
     passed = true;
     log('REAL DOCLING VERIFICATION PASSED');

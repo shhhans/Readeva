@@ -5,6 +5,8 @@ import {
   fetchParseProgress,
   requestPageParse,
   requestPageReparse,
+  reparseAllPages,
+  retryFailedPages,
   updateReadingPosition,
 } from './api.js';
 import { escapeSelector } from './dom-utils.js';
@@ -18,6 +20,14 @@ const SELF_HEAL_COOLDOWN_MS = 10_000;
  * 取 8s（落在 5–10s 区间）：既能让头部文本跟上后台补全，又不会退化成秒级轮询。
  */
 const SUMMARY_SLOW_REFRESH_MS = 8_000;
+
+/** 批量操作 kind → 状态行标签（Issue #36）。 */
+const BATCH_KIND_LABELS = {
+  'reparse-all': '全部重新解析',
+  'retry-failed': '重试失败页',
+};
+/** 批量无操作短提示的展示时长（毫秒）。 */
+const BATCH_NOTICE_MS = 4000;
 
 /** 内容块列表变化事件：联动层据此重建原页覆盖框（Issue #4）。 */
 export const BLOCKS_CHANGED_EVENT = 'parse-blocks-changed';
@@ -86,6 +96,13 @@ export class ParsePanel {
     this.blocksEl = root.querySelector('#parse-blocks');
     this.hintEl = root.querySelector('#parse-hint');
     this.summaryEl = root.querySelector('#parse-summary');
+    // 批量重新解析（Issue #36）：入口按钮 + 批量进度状态行 + 确认对话框（应用级）。
+    this.batchEl = root.querySelector('#parse-batch');
+    this.batchRetryButton = root.querySelector('#batch-retry-failed');
+    this.batchReparseAllButton = root.querySelector('#batch-reparse-all');
+    this.batchStatusEl = root.querySelector('#parse-batch-status');
+    this.reparseAllDialog = document.getElementById('reparse-all-dialog');
+    this.batchNoticeTimer = 0;
     this.serviceConfigured = null; // null = 尚未探测
     this.docId = null;
     this.page = null;
@@ -102,6 +119,22 @@ export class ParsePanel {
     this.root.addEventListener(LAYER_EXPAND_EVENT, (event) => {
       const layer = event.detail?.layer;
       if (typeof layer === 'string' && layer) this.expandLayer(layer);
+    });
+    // 批量入口（Issue #36）：仅解析失败页直接执行；全部重新解析先确认
+    //（对话框提示成功替换的页面会清除旧译文，取消零请求）。
+    this.batchRetryButton?.addEventListener('click', () => {
+      this.startRetryFailedBatch().catch(() => {});
+    });
+    this.batchReparseAllButton?.addEventListener('click', () => {
+      if (!this.docId) return;
+      const summary = this.reparseAllDialog?.querySelector('#reparse-all-summary');
+      if (summary)
+        summary.textContent = `将对当前打开的整份 PDF（第 ${this.page ?? '?'} 页优先）逐页重新解析。`;
+      this.reparseAllDialog?.showModal();
+    });
+    this.reparseAllDialog?.addEventListener('close', () => {
+      if (this.reparseAllDialog.returnValue !== 'confirm') return; // 取消：零请求
+      this.startReparseAllBatch().catch(() => {});
     });
   }
 
@@ -218,6 +251,11 @@ export class ParsePanel {
     this.stopSlowSummary();
     this.hideSummary();
     this.lastSelfHealAt = 0;
+    // 批量入口随文档离开隐藏（Issue #36）；进行中的批量继续在服务端推进。
+    clearTimeout(this.batchNoticeTimer);
+    this.batchNoticeTimer = 0;
+    this.hideBatchStatus();
+    if (this.batchEl) this.batchEl.hidden = true;
     this.docId = null;
     this.page = null;
     this.parseId = null;
@@ -261,6 +299,8 @@ export class ParsePanel {
     if (!this.serviceConfigured) {
       // 未配置解析服务：只保留一行静态提示，界面无任何进度残留。
       this.hideSummary();
+      this.hideBatchStatus();
+      if (this.batchEl) this.batchEl.hidden = true;
       this.hintEl.hidden = false;
       this.stateKey = '';
       this.stateEl.replaceChildren();
@@ -268,7 +308,8 @@ export class ParsePanel {
       return;
     }
     this.hintEl.hidden = true;
-    // 服务已配置：此时才渲染单页状态条目（此前界面无任何进度残留）。
+    // 服务已配置：此时才渲染单页状态条目与批量入口（此前界面无任何进度残留）。
+    if (this.batchEl) this.batchEl.hidden = false;
     if (!this.stateKey) this.setState('idle');
     // 事件式刷新整体进度（打开/翻页等事件后取一次快照，不轮询）。
     this.refreshSummary();
@@ -504,6 +545,7 @@ export class ParsePanel {
   applySummary(snapshot) {
     if (!snapshot || this.serviceConfigured !== true) {
       this.hideSummary();
+      this.hideBatchStatus();
       return;
     }
     const parts = [`解析 ${snapshot.succeeded}/${snapshot.total}`];
@@ -512,6 +554,94 @@ export class ParsePanel {
     if (snapshot.queued > 0) parts.push(`排队 ${snapshot.queued}`);
     this.summaryEl.textContent = parts.join(' · ');
     this.summaryEl.hidden = false;
+    // 批量操作进度（Issue #36）：完成数量与失败页数。
+    this.renderBatchStatus(snapshot.batch ?? null);
+  }
+
+  /* ---------------- 批量重新解析（Issue #36） ---------------- */
+
+  /** 隐藏批量状态行并恢复按钮可用。 */
+  hideBatchStatus() {
+    if (!this.batchStatusEl) return;
+    this.batchStatusEl.textContent = '';
+    this.batchStatusEl.hidden = true;
+    this.setBatchButtonsEnabled(true);
+  }
+
+  setBatchButtonsEnabled(enabled) {
+    if (this.batchRetryButton) this.batchRetryButton.disabled = !enabled;
+    if (this.batchReparseAllButton) this.batchReparseAllButton.disabled = !enabled;
+  }
+
+  /**
+   * 批量进度状态行：进行中/完成后展示「完成 x/y · 失败 n」；批量进行中按钮禁用，
+   * 完成后恢复可用（保留最终计数直到下一个批量/离开阅读视图）。
+   */
+  renderBatchStatus(batch) {
+    if (!this.batchStatusEl) return;
+    if (!batch) return; // 无批量信息：保持现状（短提示/上次结果不被清掉）
+    const label = BATCH_KIND_LABELS[batch.kind] ?? batch.kind;
+    const parts = [`${label}：完成 ${batch.completed}/${batch.total}`];
+    if (batch.failed > 0) parts.push(`失败 ${batch.failed}`);
+    this.batchStatusEl.textContent = parts.join(' · ');
+    this.batchStatusEl.hidden = false;
+    clearTimeout(this.batchNoticeTimer);
+    this.batchNoticeTimer = 0;
+    this.setBatchButtonsEnabled(batch.done === true);
+  }
+
+  /** 批量无操作短提示（如「没有运行失败且无解析结果的页」），数秒后自动消失。 */
+  showBatchNotice(text) {
+    if (!this.batchStatusEl) return;
+    this.batchStatusEl.textContent = text;
+    this.batchStatusEl.hidden = false;
+    clearTimeout(this.batchNoticeTimer);
+    this.batchNoticeTimer = setTimeout(() => {
+      this.batchNoticeTimer = 0;
+      this.hideBatchStatus();
+    }, BATCH_NOTICE_MS);
+  }
+
+  /** 仅解析失败页（Issue #36）：严格选择运行失败且无任何解析结果的页置顶重试。 */
+  async startRetryFailedBatch() {
+    if (!this.docId || this.serviceConfigured !== true) return;
+    const generation = this.generation;
+    let body;
+    try {
+      body = await retryFailedPages(this.docId, this.page);
+    } catch (err) {
+      if (generation !== this.generation) return;
+      this.showBatchNotice(`发起失败页重试失败：${err.message}`);
+      return;
+    }
+    if (generation !== this.generation) return;
+    if (body?.batch) {
+      this.renderBatchStatus(body.batch);
+      this.refreshSummary();
+      // 当前页可能属于批量（如其重试/重解析）：拉起一次状态轮询以便完成后就地刷新。
+      this.refreshStatus(generation).catch(() => {});
+      return;
+    }
+    this.showBatchNotice('没有运行失败且无解析结果的页');
+  }
+
+  /** 全部重新解析（Issue #36）：经确认对话框后逐页重新解析整份 PDF。 */
+  async startReparseAllBatch() {
+    if (!this.docId || this.serviceConfigured !== true) return;
+    const generation = this.generation;
+    let body;
+    try {
+      body = await reparseAllPages(this.docId, this.page);
+    } catch (err) {
+      if (generation !== this.generation) return;
+      this.showBatchNotice(`发起全部重新解析失败：${err.message}`);
+      return;
+    }
+    if (generation !== this.generation) return;
+    this.renderBatchStatus(body?.batch ?? null);
+    this.refreshSummary();
+    // 当前页属于批量（重解析）：拉起一次状态轮询，完成后就地刷新新内容。
+    this.refreshStatus(generation).catch(() => {});
   }
 
   /* ---------------- 结果加载与内容渲染 ---------------- */
@@ -657,6 +787,9 @@ export class ParsePanel {
     // 译文锚点：translator 据此把译文卡片放到对应区域旁。
     if (primaryBlockId) el.dataset.blockId = primaryBlockId;
 
+    const units = unitsByRegionId.get(region.id) ?? [];
+    const isPictureRegion = region.label === 'picture';
+
     const head = document.createElement('div');
     head.className = 'region-head';
     const label = document.createElement('span');
@@ -677,39 +810,52 @@ export class ParsePanel {
     });
     head.append(infoButton);
 
-    // 翻译入口：区域首要块可翻译且尚未提供过时（与旧块按钮同构，translator 复用）。
-    if (
-      primaryBlockId &&
-      !this.treeSeenBlockIds.has(primaryBlockId) &&
-      TRANSLATABLE_KINDS.has(blocksById.get(primaryBlockId)?.kind)
-    ) {
-      this.treeSeenBlockIds.add(primaryBlockId);
+    // 区域翻译入口（Issue #36）：区域内有行级文字即可整区域翻译（含图片区域图注）。
+    if (units.some((unit) => (unit?.text ?? '').trim())) {
       const translate = document.createElement('button');
       translate.type = 'button';
       translate.className = 'block-translate-button';
       translate.textContent = '翻译';
-      translate.title = '翻译此区域内容（MiniMax-M3.1-Flash → 中文）';
-      translate.dataset.translateBlockButton = 'true';
+      translate.title = '翻译此区域全部文字（MiniMax-M3.1-Flash → 中文）';
+      translate.dataset.translateRegionButton = 'true';
+      translate.dataset.regionId = region.id ?? '';
       head.append(translate);
     }
     el.append(head, details);
 
-    const unitsEl = document.createElement('div');
-    unitsEl.className = 'region-units';
-    for (const unit of unitsByRegionId.get(region.id) ?? []) {
-      unitsEl.append(this.renderTextUnit(unit, blocksById));
+    // 图片区域的裁剪资源（Issue #36）：优先区域映射图片块的内嵌 data URI（Docling
+    // 自原页渲染裁剪）；缺失时使用服务端按区域原始框生成的原页裁剪（region.crop，
+    // 覆盖矢量图等情形）；两者都不可用（位置无效/资源不可访问）才降级占位。
+    // 非图片区域映射到图片块时照常附图（既有行为）。
+    if (isPictureRegion) {
+      const blockCropUri = blockIds
+        .map((id) => blocksById.get(id))
+        .find((block) => block?.kind === 'image' && block.image?.uri)?.image?.uri;
+      el.append(this.renderCrop(blockCropUri ?? region.crop?.uri ?? null));
+    } else {
+      for (const blockId of blockIds) {
+        const block = blocksById.get(blockId);
+        if (block?.kind === 'image') el.append(this.renderImage(block));
+      }
     }
-    if (unitsEl.childElementCount === 0) {
-      const none = document.createElement('p');
-      none.className = 'region-no-units';
-      none.textContent = '（此区域没有提取到行级文字）';
-      unitsEl.append(none);
-    }
-    el.append(unitsEl);
-    // 图片资源随图片区域继续展示（图文裁剪/展开属后续任务；本任务保持图片可读）。
-    for (const blockId of blockIds) {
-      const block = blocksById.get(blockId);
-      if (block?.kind === 'image') el.append(this.renderImage(block));
+
+    if (isPictureRegion && units.length > 0) {
+      // 图中文字默认折叠（Issue #36）：展开后可查看、查词与双向定位；
+      // 复用内容层展开机制（原页覆盖框点击先展开再滚动定位）。
+      el.append(this.renderImageTextSection(region, units, blocksById));
+    } else {
+      const unitsEl = document.createElement('div');
+      unitsEl.className = 'region-units';
+      for (const unit of units) {
+        unitsEl.append(this.renderTextUnit(unit, blocksById));
+      }
+      if (unitsEl.childElementCount === 0) {
+        const none = document.createElement('p');
+        none.className = 'region-no-units';
+        none.textContent = '（此区域没有提取到行级文字）';
+        unitsEl.append(none);
+      }
+      el.append(unitsEl);
     }
     return el;
   }
@@ -767,6 +913,47 @@ export class ParsePanel {
       el.append(translate);
     }
     return el;
+  }
+
+  /**
+   * 图中文字折叠层（Issue #36）：图片区域的原页裁剪图下方的可展开文字。
+   * 展开后行级单元可查看、查词与双向定位；data-layer 以区域 id 唯一命名，
+   * 原页覆盖框点击定位时经 LAYER_EXPAND_EVENT 先展开再滚动（与 furniture 同机制）。
+   */
+  renderImageTextSection(region, units, blocksById) {
+    const section = document.createElement('section');
+    section.className = 'parse-layer parse-image-text';
+    section.dataset.layer = `image-text:${region.id ?? ''}`;
+    section.dataset.collapsed = 'true';
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'layer-toggle';
+    toggle.setAttribute('aria-expanded', 'false');
+    const title = document.createElement('span');
+    title.className = 'layer-title';
+    title.textContent = '图中文字';
+    const count = document.createElement('span');
+    count.className = 'layer-count';
+    count.textContent = `${units.length} 行文字`;
+    const chevron = document.createElement('span');
+    chevron.className = 'layer-chevron';
+    chevron.textContent = '▸';
+    toggle.append(title, count, chevron);
+    const body = document.createElement('div');
+    body.className = 'layer-body';
+    body.hidden = true;
+    toggle.addEventListener('click', () => {
+      const collapsed = section.dataset.collapsed === 'true';
+      section.dataset.collapsed = collapsed ? 'false' : 'true';
+      body.hidden = !collapsed;
+      toggle.setAttribute('aria-expanded', collapsed ? 'true' : 'false');
+      chevron.textContent = collapsed ? '▾' : '▸';
+    });
+    for (const unit of units) {
+      body.append(this.renderTextUnit(unit, blocksById));
+    }
+    section.append(toggle, body);
+    return section;
   }
 
   /**
@@ -929,6 +1116,30 @@ export class ParsePanel {
     return table;
   }
 
+  /**
+   * 图片区域的裁剪图（Issue #36）：uri 可为区域映射图片块的内嵌 data URI
+   * （Docling 原页裁剪）或服务端按区域原始框生成的裁剪（region.crop）；
+   * 均不可用（位置无效/资源不可访问）时占位降级。
+   */
+  renderCrop(uri) {
+    const figure = document.createElement('figure');
+    figure.className = 'parse-figure region-crop';
+    if (uri) {
+      const img = document.createElement('img');
+      img.className = 'parse-image';
+      img.src = uri;
+      img.alt = '原页裁剪图（图片区域）';
+      figure.append(img);
+    } else {
+      const placeholder = document.createElement('p');
+      placeholder.className = 'parse-placeholder';
+      placeholder.textContent = '（图片资源不可用）';
+      figure.append(placeholder);
+    }
+    return figure;
+  }
+
+  /** 图片资源渲染（非图片区域的图片块与旧版块列表）。 */
   renderImage(block) {
     const figure = document.createElement('figure');
     figure.className = 'parse-figure';

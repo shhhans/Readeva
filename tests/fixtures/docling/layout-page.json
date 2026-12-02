@@ -332,6 +332,19 @@
           "b": 560.0,
           "coord_origin": "TOPLEFT"
         }
+      },
+      {
+        "clusterId": 7,
+        "pageNo": 1,
+        "label": "picture",
+        "confidence": 0.9,
+        "bbox": {
+          "l": 425.0,
+          "t": 400.0,
+          "r": 545.0,
+          "b": 480.0,
+          "coord_origin": "TOPLEFT"
+        }
       }
     ],
     "cells": [
@@ -460,6 +473,34 @@
         },
         "confidence": 1.0,
         "primaryClusterId": 5
+      },
+      {
+        "index": 9,
+        "pageNo": 1,
+        "text": "Caption line one inside the picture region.",
+        "bbox": {
+          "l": 430.0,
+          "t": 340.0,
+          "r": 540.0,
+          "b": 360.0,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1.0,
+        "primaryClusterId": 4
+      },
+      {
+        "index": 10,
+        "pageNo": 1,
+        "text": "Cabin pressure note stays expandable.",
+        "bbox": {
+          "l": 430.0,
+          "t": 360.0,
+          "r": 540.0,
+          "b": 380.0,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1.0,
+        "primaryClusterId": 4
       }
     ],
     "itemClusters": [

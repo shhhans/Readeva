@@ -115,6 +115,11 @@ export class Translator {
     // 翻译按钮点击不触发联动定位（page-linkage 在 #parse-content 上监听 click）。
     event.stopPropagation();
     event.preventDefault();
+    // Issue #36 区域翻译：区域头的按钮翻译整个区域（行级文字按行边界提取）。
+    if (button.dataset.translateRegionButton === 'true') {
+      this.translateRegion(button.dataset.regionId ?? '').catch(() => {});
+      return;
+    }
     // Issue #35 区域树：按钮可位于区域节点/未归属文字单元（data-block-id）或旧版块上。
     const host = button.closest('.parse-block, .parse-region, .parse-text-unit');
     const blockId = host?.dataset?.blockId;
@@ -236,6 +241,54 @@ export class Translator {
     }
   }
 
+  /**
+   * 翻译整个区域（Issue #36）：区域全部行级文字按行边界提取（服务端从解析
+   * 记录的布局数据提取）；译文卡片落在区域节点之后——即全部原文之后。
+   */
+  async translateRegion(regionId) {
+    if (!this.docId || this.page == null || !this.parseId) return;
+    if (!regionId) return;
+    const generation = this.generation;
+    const id = `region:${regionId}|${DEFAULT_TARGET_LANGUAGE}`;
+    if (this.pending.has(id)) return;
+    if (this.isDone(id)) {
+      // 已有对应译文：直接复用（展开可见），不重复请求。
+      const el = this.getTranslationEl(id);
+      if (el) {
+        el.classList.remove('is-collapsed');
+        el.hidden = false;
+      }
+      return;
+    }
+    const anchor = this.getRegionEl(regionId);
+    const pendingEl = this.createTranslationEl({
+      id,
+      sourceKind: 'region',
+      regionId,
+      targetLanguage: DEFAULT_TARGET_LANGUAGE,
+      state: 'loading',
+    });
+    // 重试：同 id 的旧元素（如失败态）替换为新的请求中元素，避免重复。
+    const existing = this.getTranslationEl(id);
+    if (existing) existing.replaceWith(pendingEl);
+    else if (anchor) anchor.after(pendingEl);
+    else this.blocksEl.append(pendingEl);
+    this.pending.add(id);
+    try {
+      const { reused, translation } = await requestTranslation(this.docId, this.page, {
+        parseId: this.parseId,
+        source: { kind: 'region', regionId },
+      });
+      if (generation !== this.generation) return;
+      this.renderTranslation(translation, { reused });
+    } catch (err) {
+      if (generation !== this.generation) return;
+      this.renderTranslationError(pendingEl, err);
+    } finally {
+      if (generation === this.generation) this.pending.delete(id);
+    }
+  }
+
   /** 翻译选中文本（默认中文）；消费选区并隐藏工具条。 */
   async translateSelection() {
     const selection = window.getSelection();
@@ -300,6 +353,24 @@ export class Translator {
     );
   }
 
+  /** 区域节点锚点（Issue #36 区域译文卡片的落点：区域节点之后 = 全部原文之后）。 */
+  getRegionEl(regionId) {
+    if (!regionId) return null;
+    if (!/^[A-Za-z0-9_-]+$/.test(String(regionId))) return null;
+    return this.blocksEl.querySelector(`.parse-region[data-region-id="${escapeSelector(regionId)}"]`);
+  }
+
+  /** 区域源文本（Issue #36）：区域节点内全部行级单元文本按行连接（预览/删除同源）。 */
+  regionSourceText(regionId) {
+    const el = this.getRegionEl(regionId);
+    if (!el) return null;
+    const parts = [...el.querySelectorAll('.parse-text-unit .unit-text')].map(
+      (node) => node.textContent ?? '',
+    );
+    const text = parts.filter((t) => t.trim()).join('\n');
+    return text || null;
+  }
+
   getTranslationEl(id) {
     return this.blocksEl.querySelector(`.block-translation[data-translation-id="${escapeSelector(id)}"]`);
   }
@@ -348,6 +419,13 @@ export class Translator {
         this.insertAfterBlock(anchor, el, 'block');
         return;
       }
+    } else if (translation.sourceKind === 'region' && translation.regionId) {
+      // 区域译文（Issue #36）：落在区域节点之后——即该区域全部原文之后。
+      const anchor = this.getRegionEl(translation.regionId);
+      if (anchor) {
+        anchor.after(el);
+        return;
+      }
     } else if (translation.sourceKind === 'selection') {
       const anchor = this.findBlockContaining(translation.sourceText);
       if (anchor) {
@@ -374,15 +452,19 @@ export class Translator {
 
   renderTranslation(translation, { reused = false, pendingEl = null } = {}) {
     // 每条译文卡片携带其对应原文：选文用服务端落盘的归一化源文本；
-    // 块译文从解析内容取块文本（首行预览，完整文本 title 悬浮）。
+    // 块译文从解析内容取块文本、区域译文取区域全部行级单元文本（首行预览，完整文本 title 悬浮）。
     let sourceText = translation.sourceText ?? '';
     if (translation.sourceKind === 'block' && !sourceText) {
       sourceText = this.blockSourceText(translation.blockId) ?? '';
+    }
+    if (translation.sourceKind === 'region' && !sourceText) {
+      sourceText = this.regionSourceText(translation.regionId) ?? '';
     }
     const el = this.createTranslationEl({
       id: translation.id,
       sourceKind: translation.sourceKind,
       blockId: translation.blockId ?? null,
+      regionId: translation.regionId ?? null,
       targetLanguage: translation.targetLanguage ?? DEFAULT_TARGET_LANGUAGE,
       state: 'done',
       text: translation.text ?? '',
@@ -438,7 +520,9 @@ export class Translator {
     const source =
       sourceKind === 'block'
         ? { kind: 'block', blockId: card.dataset.blockId ?? '' }
-        : { kind: 'selection', text: card.dataset.sourceText ?? '' };
+        : sourceKind === 'region'
+          ? { kind: 'region', regionId: card.dataset.regionId ?? '' }
+          : { kind: 'selection', text: card.dataset.sourceText ?? '' };
     try {
       await requestDeleteTranslation(this.docId, this.page, {
         parseId: this.parseId,
@@ -465,6 +549,7 @@ export class Translator {
     id,
     sourceKind,
     blockId = null,
+    regionId = null,
     targetLanguage,
     state,
     text = '',
@@ -480,6 +565,7 @@ export class Translator {
     el.dataset.targetLanguage = targetLanguage;
     el.dataset.reused = reused ? 'true' : 'false';
     if (blockId) el.dataset.blockId = blockId;
+    if (regionId) el.dataset.regionId = regionId;
     // 对应原文（删除请求按选文文本回传服务端重算键；完整文本在预览 title 悬浮）。
     if (sourceText) el.dataset.sourceText = sourceText;
 
@@ -490,7 +576,7 @@ export class Translator {
     label.textContent = '译文';
     const sourceTag = document.createElement('span');
     sourceTag.className = 'translation-source-tag';
-    sourceTag.textContent = sourceKind === 'block' ? '内容块' : '选文';
+    sourceTag.textContent = sourceKind === 'block' ? '内容块' : sourceKind === 'region' ? '区域' : '选文';
     const targetTag = document.createElement('span');
     targetTag.className = 'translation-target';
     targetTag.textContent = `→ ${LANGUAGE_LABELS[targetLanguage] ?? targetLanguage}`;

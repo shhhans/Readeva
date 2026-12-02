@@ -125,6 +125,13 @@
             <!-- 整体进度：面板头部一处静态文本，事件更新（派发/完成/失败/重试）+ 阅读期间慢刷新（8s）。 -->
             <span id="parse-summary" class="parse-summary" hidden></span>
           </header>
+          <!-- 批量重新解析（Issue #36）：当前打开的整份 PDF 的「仅解析失败页」与
+               「全部重新解析」入口 + 批量进度状态行（完成数量/失败页数）。 -->
+          <div id="parse-batch" class="parse-batch" hidden>
+            <button id="batch-retry-failed" type="button" title="仅重试运行失败且没有任何解析结果的页（保留旧成果的失败页不在范围，尚未解析页继续正常调度）">仅解析失败页</button>
+            <button id="batch-reparse-all" type="button" title="全部重新解析：成功替换的页面会清除其绑定旧译文；失败保留原成果">全部重新解析</button>
+            <span id="parse-batch-status" class="parse-batch-status" hidden></span>
+          </div>
           <p id="parse-hint" class="parse-hint" hidden>
             解析服务未配置：启动独立 Docling 服务并在服务端设置 READEVA_DOCLING_URL 后，
             当前页的结构化内容会展示在这里。
@@ -161,6 +168,20 @@
       </div>
       <!-- 主动定位失败提示（悬浮失败静默不打断阅读，主动定位失败可提示）。 -->
       <div id="locate-toast" role="status" hidden></div>
+      <!-- 全部重新解析确认对话框（Issue #36）：提示成功替换的页面会清除旧译文；
+           取消零请求、零写入。 -->
+      <dialog id="reparse-all-dialog">
+        <form method="dialog">
+          <h2>全部重新解析</h2>
+          <p id="reparse-all-summary"></p>
+          <p class="hint">逐页重新解析当前打开的整份 PDF：成功替换的页面会清除其绑定旧译文
+            （解析内容未变化时保留译文）；失败保留原解析与译文。调度沿用当前页优先。</p>
+          <div class="dialog-actions">
+            <button value="cancel" type="submit">取消</button>
+            <button value="confirm" id="reparse-all-confirm" type="submit">全部重新解析</button>
+          </div>
+        </form>
+      </dialog>
       <!-- 选词工具条（Issue #7 / Issue #8）：右侧内容选中文本后浮现，
            「查词」发起 ECDICT 离线查询，「翻译」主动翻译选文（默认中文，MiniMax）。 -->
       <div id="selection-toolbar" hidden>

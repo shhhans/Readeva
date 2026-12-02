@@ -31,9 +31,9 @@ let service;
 let docId;
 let dictDir;
 
-const REGION_COUNT = 7; // r0..r6（含 furniture 页脚与低置信度被丢弃区域）
-const UNIT_COUNT = 12; // 11 个有归属单元 + 1 个未归属单元
-const BOXED_UNIT_COUNT = 11; // Beta（表格单元格）无 bbox 不渲染文字框
+const REGION_COUNT = 8; // r0..r7（含 furniture 页脚、低置信度被丢弃区域与无映射图片区域 r7）
+const UNIT_COUNT = 14; // 13 个有归属单元（含图片区域 2 行图注）+ 1 个未归属单元
+const BOXED_UNIT_COUNT = 13; // Beta（表格单元格）无 bbox 不渲染文字框
 
 test.beforeAll(async () => {
   mock = await startMockDocling({ byPage: { 1: LAYOUT_DOC, 2: LEGACY_DOC } });
@@ -154,7 +154,7 @@ test('区域树按阅读顺序组织：正文/表格逐行文字单元，置信�
   const bodyIds = await page
     .locator('.parse-region:not(.parse-region-furniture)')
     .evaluateAll((els) => els.map((el) => el.dataset.regionId));
-  expect(bodyIds).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'r6']);
+  expect(bodyIds).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'r6', 'r7']);
 
   // 区域节点显示简洁类别（不拼接全文）；标题/段落/表格/图片可辨认。
   await expect(page.locator('.parse-region[data-region-id="r0"] .region-label')).toHaveText('标题');
@@ -192,7 +192,7 @@ test('区域树按阅读顺序组织：正文/表格逐行文字单元，置信�
   // 表格内部版面格子不重复出现（表格区域用 table_cells 作为文字单元）。
   await expect(page.locator('.parse-text-unit', { hasText: 'Header A Header B Alpha Beta' })).toHaveCount(0);
 
-  // 图片区域保留图片资源展示（图文裁剪属后续任务）。
+  // 图片区域的裁剪图与可展开图中文字由专属用例覆盖（下方）。
   const r4Image = page.locator('.parse-region[data-region-id="r4"] img');
   await expect(r4Image).toBeVisible();
   await expect(r4Image).toHaveJSProperty('naturalWidth', 8);
@@ -653,6 +653,20 @@ test('重启服务后区域树恢复，已完成页不重新解析', async ({ pa
     return { parseId: parse.parseId, updatedAt: parse.updatedAt };
   }, docId);
 
+  // 重启前翻译一个区域（r1）：译文按解析身份+区域绑定自动保存。
+  await page.locator('.parse-region[data-region-id="r1"] [data-translate-region-button]').click();
+  await expect(page.locator('.block-translation').first()).toBeVisible({ timeout: 15000 });
+  const cropBefore = await page
+    .locator('.parse-region[data-region-id="r4"] img.parse-image')
+    .getAttribute('src');
+  // 服务端生成的裁剪（无映射图片块的区域 r7）同样随页记录持久。
+  const generatedCropBefore = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/documents/${id}/pages/1/parse/result`);
+    const { parse } = await res.json();
+    return parse.layout.regions.find((r) => r.id === 'r7')?.crop?.uri ?? null;
+  }, docId);
+  expect(generatedCropBefore).toMatch(/^data:image\/png;base64,/);
+
   // 重启服务（同数据目录）：解析保存在服务端。
   await stopService(service);
   service = await startService({
@@ -674,7 +688,9 @@ test('重启服务后区域树恢复，已完成页不重新解析', async ({ pa
   expect(after.parseId).toBe(before.parseId);
   expect(after.updatedAt).toBe(before.updatedAt); // completedAt 不变 = 未重新解析
 
-  // 新会话重开：区域树与数据完整恢复（布局数据随页记录持久化）。
+  // 新会话重开（经书库触发完整重建，同 URL 纯 hash 导航不会重载页面）：
+  // 区域树、裁剪图与区域译文完整恢复（布局/译文随页记录持久化）。
+  await page.goto(`${service.base}/#/`);
   await openReader(page);
   await expect(page.locator('.parse-region')).toHaveCount(REGION_COUNT);
   await expect(page.locator('.parse-text-unit')).toHaveCount(UNIT_COUNT);
@@ -682,24 +698,126 @@ test('重启服务后区域树恢复，已完成页不重新解析', async ({ pa
   const r3Units = page.locator('.parse-region[data-region-id="r3"] .parse-text-unit');
   await expect(r3Units.nth(0)).toHaveText('Header A');
   await expect(r3Units.nth(3)).toHaveText('Beta');
+  // 裁剪资源随解析记录恢复（同源 data URI）。
+  await expect(page.locator('.parse-region[data-region-id="r4"] img.parse-image')).toBeVisible();
+  expect(await page.locator('.parse-region[data-region-id="r4"] img.parse-image').getAttribute('src')).toBe(
+    cropBefore,
+  );
+  // 服务端生成的裁剪（r7）重启后逐字节恢复（不重新生成，落盘资源原样取回）。
+  const generatedCropAfter = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/documents/${id}/pages/1/parse/result`);
+    const { parse } = await res.json();
+    return parse.layout.regions.find((r) => r.id === 'r7')?.crop?.uri ?? null;
+  }, docId);
+  expect(generatedCropAfter).toBe(generatedCropBefore);
+  // 区域译文恢复（取回即标注复用，卡片仍在全部原文之后）。
+  const restoredCard = page.locator('.block-translation[data-source-kind="region"]');
+  await expect(restoredCard).toBeVisible({ timeout: 15000 });
+  await expect(restoredCard.locator('.translation-source-tag')).toHaveText('区域');
+  await expect(restoredCard.locator('.translation-reused')).toBeVisible();
+  const restoredSibling = await page
+    .locator('.parse-region[data-region-id="r1"]')
+    .evaluate((el) => el.nextElementSibling?.classList.contains('block-translation'));
+  expect(restoredSibling).toBe(true);
 });
 
-test('区域翻译入口与选文/查词在文字单元上可用', async ({ page }) => {
+test('图片区域：原页裁剪图与可展开的图中文字（查词/双向定位）', async ({ page }) => {
+  await openReader(page);
+  const r4 = page.locator('.parse-region[data-region-id="r4"]');
+  await expect(r4.locator('.region-label')).toHaveText('图片');
+
+  // 原页裁剪图：解析资源（Docling 自原页渲染裁剪的 data URI）随图片区域展示。
+  const crop = r4.locator('img.parse-image');
+  await expect(crop).toBeVisible();
+  await expect(crop).toHaveJSProperty('naturalWidth', 8);
+  const src = await crop.getAttribute('src');
+  expect(src?.startsWith('data:image/png;base64,')).toBe(true);
+
+  // 图中文字默认折叠：行级单元在 DOM 中存在但不可见；原页图注覆盖框照常渲染。
+  const section = r4.locator('.parse-layer[data-layer="image-text:r4"]');
+  await expect(section).toHaveAttribute('data-collapsed', 'true');
+  await expect(section.locator('.layer-body')).toBeHidden();
+  await expect(section.locator('.parse-text-unit')).toHaveCount(2);
+  const captionIds = await section
+    .locator('.parse-text-unit')
+    .evaluateAll((els) => els.map((el) => el.dataset.textUnitId));
+  const captionBox = page.locator(`.page-text-box[data-text-unit-id="${captionIds[0]}"]`);
+  await expect(captionBox).toHaveCount(1);
+
+  // 展开后图中文字可见；点击图中文字单元 → 原页对应文字框选中（双向定位）。
+  await section.locator('.layer-toggle').click();
+  await expect(section).toHaveAttribute('data-collapsed', 'false');
+  await expect(section.locator('.parse-text-unit').first()).toBeVisible();
+  await section.locator('.parse-text-unit').first().click();
+  await expect(captionBox).toHaveClass(/active/);
+  await expect(section.locator('.parse-text-unit').first()).toHaveClass(/active/);
+
+  // 查词：双击图中文字（词在 ECDICT 固定词典中）→ 工具条 → 命中卡片。
+  await dblclickPanelWord(page, 'pressure');
+  await expect(page.locator('#selection-toolbar')).toBeVisible();
+  await page.locator('#dict-lookup-button').click();
+  await expect(page.locator('#dict-card')).toBeVisible();
+  await expect(page.locator('#dict-word')).toHaveText('pressure');
+
+  // 原页图注覆盖框点击（图中文字已折叠回）→ 自动展开该层并定位（先展开再滚动）。
+  await section.locator('.layer-toggle').click();
+  await expect(section).toHaveAttribute('data-collapsed', 'true');
+  await captionBox.click();
+  await expect(section).toHaveAttribute('data-collapsed', 'false');
+  await expect(section.locator('.parse-text-unit').first()).toHaveClass(/active/);
+
+  // 区域头提供整个区域的翻译入口（图中文字可随区域一起翻译）。
+  await expect(r4.locator('[data-translate-region-button]')).toBeVisible();
+});
+
+test('无映射图片区域（矢量图情形）：服务端生成原页裁剪并展示', async ({ page }) => {
+  await openReader(page);
+  const r7 = page.locator('.parse-region[data-region-id="r7"]');
+  await expect(r7.locator('.region-label')).toHaveText('图片');
+
+  // 无映射图片块：裁剪由服务端按区域原始框从单页 PDF 渲染生成（layout.region.crop）。
+  const generated = r7.locator('img.parse-image');
+  await expect(generated).toBeVisible();
+  const src = await generated.getAttribute('src');
+  expect(src?.startsWith('data:image/png;base64,')).toBe(true);
+  // 裁剪边界 = 区域原始框 × 裁剪缩放 2.0：(545-425)×2 = 240，(480-400)×2 = 160。
+  const size = await generated.evaluate((el) => ({ w: el.naturalWidth, h: el.naturalHeight }));
+  expect(Math.abs(size.w - 240)).toBeLessThanOrEqual(2);
+  expect(Math.abs(size.h - 160)).toBeLessThanOrEqual(2);
+  // 不显示占位降级（有效位置 + 资源可生成）。
+  await expect(r7.locator('.parse-placeholder')).toHaveCount(0);
+  // 区域框照常参与联动。
+  await expect(page.locator('.page-region-box[data-region-id="r7"]')).toHaveCount(1);
+});
+
+test('区域翻译：整个区域翻译，译文位于全部原文之后，复用零新请求', async ({ page }) => {
   await openReader(page);
 
-  // 区域节点翻译按钮 → 译文卡片渲染在对应区域旁（块翻译契约不变）。
-  await page.locator('.parse-region[data-region-id="r1"] .block-translate-button').click();
+  // 区域头「翻译」→ 整个区域的译文卡片紧跟区域节点（全部原文之后自然排版）。
+  await page.locator('.parse-region[data-region-id="r1"] [data-translate-region-button]').click();
   const card = page.locator('.block-translation').first();
   await expect(card).toBeVisible({ timeout: 15000 });
   await expect(card).toContainText('MiniMax-M3.1-Flash');
-  await expect(card.locator('.translation-source-tag')).toHaveText('内容块');
-  // 卡片紧跟区域节点之后。
+  await expect(card.locator('.translation-source-tag')).toHaveText('区域');
+  // 卡片紧跟区域节点（该区域的全部行级原文之后）。
   const siblingIsCard = await page
     .locator('.parse-region[data-region-id="r1"]')
     .evaluate((el) => el.nextElementSibling?.classList.contains('block-translation'));
   expect(siblingIsCard).toBe(true);
+  // 原文预览保留行边界（两行以换行连接，完整文本 title 悬浮）。
+  const preview = card.locator('.translation-source-preview');
+  await expect(preview).toContainText('The reader organizes extracted text into layout');
+  const previewTitle = await preview.getAttribute('title');
+  expect(previewTitle).toBe(
+    'The reader organizes extracted text into layout\nregions with line level units preserved.',
+  );
 
-  // 选文翻译：跨行选中两个文字单元中的文字 → 工具条「翻译」。
+  // 复用：再次点击同一区域按钮 → 不新增卡片（已有译文直接展开，零新增请求）。
+  await page.locator('.parse-region[data-region-id="r1"] [data-translate-region-button]').click();
+  await expect(page.locator('.block-translation')).toHaveCount(1);
+  await expect(card.locator('.translation-reused')).toBeVisible();
+
+  // 选文翻译：跨行选中两个文字单元中的文字 → 工具条「翻译」（既有能力保留）。
   const selected = await page.evaluate(() => {
     const units = [...document.querySelectorAll('.parse-region[data-region-id="r1"] .parse-text-unit')];
     const start = units[0].querySelector('.unit-text');
@@ -719,8 +837,14 @@ test('区域翻译入口与选文/查词在文字单元上可用', async ({ page
   await page.locator('#translate-selection-button').click();
   const selectionCard = page.locator('.block-translation', { hasText: '选文' }).first();
   await expect(selectionCard).toBeVisible({ timeout: 15000 });
+  // 选文译文排在区域译文之后（同一区域的卡片按来源顺序排列：区域在前）。
+  const order = await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('.block-translation')];
+    return cards.map((el) => el.dataset.sourceKind);
+  });
+  expect(order).toEqual(['region', 'selection']);
 
-  // 查词：双击 furniture 页脚中的词条（展开后可查询）→ ECDICT 命中卡片。
+  // 查词：双击 furniture 页脚中的词条（展开后可查询）→ ECDICT 命中卡片（既有能力保留）。
   await page.locator('.parse-furniture .layer-toggle').click();
   await dblclickPanelWord(page, 'identity');
   await expect(page.locator('#selection-toolbar')).toBeVisible();

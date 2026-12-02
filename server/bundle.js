@@ -188,8 +188,18 @@ export function validateBundle(bundle) {
       if (typeof item.text !== 'string') {
         throw new BundleError(`${itemCtx}.text 非法`);
       }
-      if (item.sourceKind !== 'block' && item.sourceKind !== 'selection') {
+      if (item.sourceKind !== 'block' && item.sourceKind !== 'region' && item.sourceKind !== 'selection') {
         throw new BundleError(`${itemCtx}.sourceKind 非法`);
+      }
+      if (item.sourceKind === 'region') {
+        // 区域译文（Issue #36）：必须携带合法 regionId 且 sourceKey 与区域一致
+        //（与翻译接口的 regionId 校验同规则）。
+        if (typeof item.regionId !== 'string' || !/^[\w.-]{1,64}$/.test(item.regionId)) {
+          throw new BundleError(`${itemCtx}.regionId 非法`);
+        }
+        if (item.sourceKey !== `region:${item.regionId}`) {
+          throw new BundleError(`${itemCtx}.sourceKey 与区域来源不一致`);
+        }
       }
       if (item.id !== `${item.sourceKey}|${item.targetLanguage}`) {
         throw new BundleError(`${itemCtx}.id 与来源/目标语言不一致`);
