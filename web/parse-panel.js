@@ -7,6 +7,7 @@ import {
   requestPageReparse,
   updateReadingPosition,
 } from './api.js';
+import { escapeSelector } from './dom-utils.js';
 
 const POLL_INTERVAL_MS = 500;
 const POLL_MAX_MS = 10 * 60 * 1000;
@@ -20,6 +21,12 @@ const SUMMARY_SLOW_REFRESH_MS = 8_000;
 
 /** 内容块列表变化事件：联动层据此重建原页覆盖框（Issue #4）。 */
 export const BLOCKS_CHANGED_EVENT = 'parse-blocks-changed';
+
+/**
+ * 内容层展开请求事件：联动定位折叠层内节点时由联动层在面板根上派发（跨面板
+ * 零耦合），面板自行展开对应层（幂等：已展开时无操作）。
+ */
+export const LAYER_EXPAND_EVENT = 'parse-layer-expand';
 
 /** 单页状态 → 内容列表内联状态条目的徽标文案。 */
 const STATE_LABELS = {
@@ -90,6 +97,12 @@ export class ParsePanel {
     this.summarySlowTimer = 0;
     this.stateKey = '';
     this.lastSelfHealAt = 0;
+    // 联动层请求展开折叠内容层（如默认折叠的 furniture）：点击原页覆盖框定位时
+    // 先展开再滚动，否则 display:none 的节点几何不可用、滚动定位失效。
+    this.root.addEventListener(LAYER_EXPAND_EVENT, (event) => {
+      const layer = event.detail?.layer;
+      if (typeof layer === 'string' && layer) this.expandLayer(layer);
+    });
   }
 
   /* ---------------- 内联状态（内容列表内） ---------------- */
@@ -754,6 +767,22 @@ export class ParsePanel {
       el.append(translate);
     }
     return el;
+  }
+
+  /**
+   * 展开指定内容层（联动定位请求）：仅当该层处于折叠态时展开，与层内切换按钮
+   * 的展开逻辑保持同一组状态同步（data-collapsed / hidden / aria-expanded / chevron）。
+   */
+  expandLayer(layer) {
+    const section = this.blocksEl.querySelector(`.parse-layer[data-layer="${escapeSelector(layer)}"]`);
+    if (!section || section.dataset.collapsed !== 'true') return; // 已展开：幂等无操作
+    section.dataset.collapsed = 'false';
+    const body = section.querySelector('.layer-body');
+    if (body) body.hidden = false;
+    const toggle = section.querySelector('.layer-toggle');
+    if (toggle) toggle.setAttribute('aria-expanded', 'true');
+    const chevron = section.querySelector('.layer-chevron');
+    if (chevron) chevron.textContent = '▾';
   }
 
   /** furniture 层（页眉/页脚/页码等）：默认折叠，展开后可查看与定位（验收 5）。 */
