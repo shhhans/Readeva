@@ -52,4 +52,18 @@ test('未配置解析服务：阅读不受影响，面板提示解析服务未�
   await expect(page.locator('#parse-summary')).toBeHidden();
   await expect(page.locator('#parse-state .parse-entry')).toHaveCount(0);
   await expect(page.locator('#parse-content .parse-block')).toHaveCount(0);
+
+  // 批量入口随「解析服务未配置」隐藏（降级路径浏览器 E2E，PR #48 R1 Standards B1）：
+  // 无任何批量控件残留。
+  await expect(page.locator('#parse-batch')).toBeHidden();
+  await expect(page.locator('#batch-retry-failed')).toBeHidden();
+  await expect(page.locator('#batch-reparse-all')).toBeHidden();
+  await expect(page.locator('#parse-batch-status')).toBeHidden();
+
+  // 阅读主流程不受阻断：翻页正常、提示与隐藏状态保持。
+  await page.locator('#page-next').click();
+  await expect(page.locator('#viewer')).toHaveAttribute('data-page', '2');
+  await expect(page.locator('#parse-hint')).toBeVisible();
+  await expect(page.locator('#parse-batch')).toBeHidden();
+  await expect(page.locator('#parse-summary')).toBeHidden();
 });

@@ -268,8 +268,8 @@ test('布局数据随解析持久保存：原始区域/行级单元/归属齐备
 
   const { regions, textUnits } = parse.layout;
   // Heron 原始预测（bbox/类别/置信度）保留；顺序沿用阅读顺序，未引用区域垫后。
-  expect(regions).toHaveLength(7);
-  expect(regions.map((r) => r.id)).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6']);
+  expect(regions).toHaveLength(8);
+  expect(regions.map((r) => r.id)).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7']);
   expect(regions[0]).toMatchObject({
     label: 'title',
     confidence: 0.98,
@@ -285,8 +285,24 @@ test('布局数据随解析持久保存：原始区域/行级单元/归属齐备
   expect(regions[5]).toMatchObject({ label: 'page_footer', layer: 'furniture', blockIds: [] });
   expect(regions[6]).toMatchObject({ label: 'text', confidence: 0.31, blockIds: [] });
 
-  // 行级文字单元：正文行 + 表格逐格 + 未归属垫后；各自 bbox 与区域归属。
-  expect(textUnits).toHaveLength(12);
+  // 图片区域原页裁剪（Issue #36）：有效位置的图片区域必须携带原页裁剪——
+  // r4 映射图片块自带 Docling 原页裁剪（data URI），不再重复生成 region.crop；
+  // r7 无映射图片块（矢量图情形），服务端按区域原始框从单页 PDF 渲染生成。
+  const r4Region = regions.find((r) => r.id === 'r4');
+  const r4Block = parse.blocks.find((b) => b.id === r4Region.blockIds[0]);
+  expect(r4Block.image?.uri).toMatch(/^data:image\//);
+  expect(r4Region.crop).toBeUndefined();
+  const r7Region = regions.find((r) => r.id === 'r7');
+  expect(r7Region).toMatchObject({ label: 'picture', blockIds: [] });
+  expect(r7Region.crop?.uri).toMatch(/^data:image\/png;base64,/);
+  expect(r7Region.crop?.mimeType).toBe('image/png');
+  // 裁剪边界 = 区域原始框 × 裁剪缩放（2.0）：宽 (545-425)×2 = 240。
+  expect(r7Region.crop?.scale).toBe(2);
+
+  // 裁剪资源不参与解析身份（顶部已断言 parseId 仅由 blocks 决定）。
+
+  // 行级文字单元：正文行 + 表格逐格 + 图片区域图注行 + 未归属垫后；各自 bbox 与区域归属。
+  expect(textUnits).toHaveLength(14);
   const paraUnits = textUnits.filter((u) => u.regionId === 'r1');
   expect(paraUnits).toHaveLength(2);
   expect(paraUnits[0].text).toBe('The reader organizes extracted text into layout');
@@ -295,6 +311,11 @@ test('布局数据随解析持久保存：原始区域/行级单元/归属齐备
   expect(tableUnits.map((u) => u.text)).toEqual(['Header A', 'Header B', 'Alpha', 'Beta']);
   expect(tableUnits[0].bbox).toMatchObject({ coordOrigin: 'BOTTOMLEFT' });
   expect(tableUnits[3].bbox).toBeNull(); // 无 bbox 单元仍保留（缺位置不阻断）
+  const pictureUnits = textUnits.filter((u) => u.regionId === 'r4');
+  expect(pictureUnits.map((u) => u.text)).toEqual([
+    'Caption line one inside the picture region.',
+    'Cabin pressure note stays expandable.',
+  ]);
   const unassigned = textUnits.filter((u) => u.regionId === null);
   expect(unassigned).toHaveLength(1);
   expect(unassigned[0].text).toContain('Stray text');
@@ -304,8 +325,11 @@ test('布局数据随解析持久保存：原始区域/行级单元/归属齐备
   const disk = JSON.parse(
     fs.readFileSync(path.join(service.dataDir, 'parses', docId, 'page-4.json'), 'utf8'),
   );
-  expect(disk.layout.regions).toHaveLength(7);
-  expect(disk.layout.textUnits).toHaveLength(12);
+  expect(disk.layout.regions).toHaveLength(8);
+  expect(disk.layout.textUnits).toHaveLength(14);
+  // 裁剪资源随页记录持久化（重启恢复/成果包往返的数据源）。
+  const diskR7 = disk.layout.regions.find((r) => r.id === 'r7');
+  expect(diskR7.crop?.uri).toMatch(/^data:image\/png;base64,/);
 });
 
 test('旧版解析成果（无布局数据）继续可读：结果 layout 为 null', async ({ request }) => {

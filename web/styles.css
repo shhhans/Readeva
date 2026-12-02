@@ -265,6 +265,33 @@ tbody tr:last-child td { border-bottom: none; }
   white-space: nowrap;
 }
 
+/* ---------------- 批量重新解析（Issue #36） ---------------- */
+
+.parse-batch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+
+.parse-batch[hidden] {
+  display: none;
+}
+
+.parse-batch button {
+  font-size: 12px;
+  padding: 4px 10px;
+}
+
+.parse-batch-status {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 /* ---------------- 内容列表内联的单页状态（Issue #5 收敛） ---------------- */
 
 .parse-state:empty {

@@ -8,6 +8,8 @@ import { startMockMinimax } from '../helpers/mock-minimax.js';
 const FIXTURE_A = path.resolve('tests/fixtures/sample-a.pdf');
 const FIXTURE_B = path.resolve('tests/fixtures/sample-b.pdf');
 const PAGE3_DOC = path.resolve('tests/fixtures/docling/page-3.json');
+/** 带布局数据的解析结果（Issue #36：区域译文 + 布局数据随成果包往返）。 */
+const LAYOUT_DOC = path.resolve('tests/fixtures/docling/layout-page.json');
 const TEST_KEY = 'test-key-123';
 
 /**
@@ -99,7 +101,7 @@ async function getProgress(doc) {
 
 test.beforeAll(async () => {
   minimax = await startMockMinimax();
-  docling = await startMockDocling({ byPage: { 3: PAGE3_DOC } });
+  docling = await startMockDocling({ byPage: { 3: PAGE3_DOC, 4: LAYOUT_DOC } });
   service = await startService({
     env: {
       READEVA_DOCLING_URL: docling.base,
@@ -612,4 +614,94 @@ test('空书库迁移往返：同内容 PDF + 成果包 → 全部恢复；重�
     await stopService(service2);
   }
   fs.rmSync(targetDir, { recursive: true, force: true });
+});
+
+/* ---------------- 区域译文与布局数据随成果包往返（Issue #36） ---------------- */
+
+test('成果包含区域译文与布局数据；结构非法 400 零写入；导入后图文/归属/译文恢复', async () => {
+  // 页 4（布局数据）区域翻译 r1 + r2（不同区域独立键）。
+  const page4 = await parsePageAndWait(docId, 4);
+  const parseId4 = page4.parseId;
+  expect(page4.layout).not.toBeNull();
+  expect(
+    (await postTranslation(docId, 4, { parseId: parseId4, source: { kind: 'region', regionId: 'r1' } }))
+      .status,
+  ).toBe(201);
+  expect(
+    (await postTranslation(docId, 4, { parseId: parseId4, source: { kind: 'region', regionId: 'r2' } }))
+      .status,
+  ).toBe(201);
+
+  // 导出：页 4 条目包含布局数据、图片区域裁剪资源（块内嵌 + 服务端生成）与区域译文。
+  const fresh = await exportBundle();
+  const page4Entry = fresh.pages.find((p) => p.page === 4);
+  expect(page4Entry).toBeTruthy();
+  expect(page4Entry.parse.layout?.regions?.length).toBeGreaterThan(0);
+  expect(page4Entry.parse.layout?.textUnits?.length).toBeGreaterThan(0);
+  // 无映射图片块的区域 r7：服务端生成的原页裁剪随包携带。
+  const bundleR7 = page4Entry.parse.layout.regions.find((r) => r.id === 'r7');
+  expect(bundleR7?.crop?.uri).toMatch(/^data:image\/png;base64,/);
+  const regionEntries = page4Entry.translations.filter((t) => t.sourceKind === 'region');
+  expect(regionEntries.map((t) => t.regionId).sort()).toEqual(['r1', 'r2']);
+  for (const entry of regionEntries) {
+    expect(entry.sourceKey).toBe(`region:${entry.regionId}`);
+    expect(entry.id).toBe(`${entry.sourceKey}|${entry.targetLanguage}`);
+    expect(entry.parseId).toBe(parseId4);
+  }
+
+  // 结构校验（零写入）：区域译文缺 regionId / regionId 非法 / sourceKey 与区域不一致 → 400。
+  const tampered = JSON.parse(JSON.stringify(fresh));
+  const t0 = tampered.pages.find((p) => p.page === 4).translations.find((t) => t.sourceKind === 'region');
+  const cases = [
+    [
+      '缺 regionId',
+      () => {
+        delete t0.regionId;
+      },
+    ],
+    [
+      '非法 regionId',
+      () => {
+        t0.regionId = 'bad id!';
+      },
+    ],
+    [
+      'sourceKey 与区域不一致',
+      () => {
+        t0.sourceKey = 'region:r99';
+      },
+    ],
+  ];
+  for (const [label, mutate] of cases) {
+    const snapshot = JSON.parse(JSON.stringify(tampered));
+    mutate();
+    const inspected = await postInspect(docId, tampered);
+    expect(inspected.status, label).toBe(400);
+    // 恢复后继续下一个用例（t0 引用同一对象，逐项恢复）。
+    Object.assign(t0, {
+      regionId: snapshot.regionId,
+      sourceKey: snapshot.sourceKey,
+    });
+  }
+
+  // 往返：清除本地页 4 成果（页记录 + 译文文件）后用成果包仅补缺导入 →
+  // 布局数据、区域归属、绑定区域译文全部恢复（图文/定位/译文可再次展示）。
+  fs.rmSync(path.join(service.dataDir, 'parses', docId, 'page-4.json'), { force: true });
+  fs.rmSync(path.join(service.dataDir, 'translations', docId, `${parseId4}.json`), { force: true });
+  const importRes = await postImport(docId, fresh, 'missing');
+  expect(importRes.status).toBe(200);
+  expect(importRes.body.writtenPages).toEqual([4]);
+  expect(importRes.body.translationsWritten).toBeGreaterThanOrEqual(2);
+
+  const restored = await j(`${service.base}/api/documents/${docId}/pages/4/parse/result`);
+  expect(restored.status).toBe(200);
+  expect(restored.body.parse.parseId).toBe(parseId4);
+  expect(restored.body.parse.layout?.regions?.length).toBeGreaterThan(0);
+  // 裁剪资源随包逐字节恢复（导入后不再重新生成）。
+  const restoredR7 = restored.body.parse.layout.regions.find((r) => r.id === 'r7');
+  expect(restoredR7.crop?.uri).toBe(bundleR7.crop.uri);
+  const list4 = await getTranslations(docId, 4);
+  expect(list4.parseId).toBe(parseId4);
+  const restoredRegions = list4.translations.filter((t) => t.sourceKind === 'region');
+  expect(restoredRegions.map((t) => t.regionId).sort()).toEqual(['r1', 'r2']);
 });

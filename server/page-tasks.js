@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { DoclingServiceError, PageExtractor } from './docling.js';
+import { attachRegionCropsSafe } from './page-crops.js';
 
 /**
  * 页解析任务编排与调度：
@@ -99,8 +100,21 @@ export class ParseTaskManager {
     this.pinned = new Map();
     /** docId -> Set<page>，重新解析标记（排队中/运行中的重解析任务；完成时移除，Issue #9）。 */
     this.reparseSet = new Map();
+    /**
+     * docId -> Set<page>，批量失败页重试标记（Issue #36）：排队中/运行中的重试任务
+     * 受队列重排保护——阅读位置上报不降级、不清置顶、不因已有 failed 记录被过滤，
+     * 保证「仅解析失败页」批次在并发阅读位置上报下仍全部执行（进度最终 done）。
+     * 派发结算后移除（后续重试批次可重新标记）。
+     */
+    this.retrySet = new Map();
     /** `${docId}:${page}` -> { error, failedAt }，最近一次重新解析失败（内存反馈，不落盘，Issue #9）。 */
     this.reparseFailures = new Map();
+    /**
+     * docId -> 批量操作进度（Issue #36）：{ kind: 'retry-failed'|'reparse-all', total,
+     * completed, failed, pages: Set<page>, startedAt }。由下一个批量操作或删除/
+     * 会话到期清除；完成后保留最终计数供界面展示。
+     */
+    this.batches = new Map();
     /** docId -> 最近客户端活动时间戳（会话存续，Issue #6）。 */
     this.lastSeen = new Map();
     // 周期性会话检查：超出宽限期的文档执行到期处置（完成已开始页、清除未开始队列）。
@@ -191,6 +205,8 @@ export class ParseTaskManager {
     // 重新解析：尚未开始（排队中）的重解析任务一并清除；运行中的重解析不取消、
     // 继续跑完并在成功时替换（与「完成已开始页」同语义，Issue #9）。
     this.reparseSet.delete(docId);
+    this.retrySet.delete(docId);
+    this.batches.delete(docId);
     this.sweepSessions.delete(docId);
     this.openingBurst.delete(docId);
     this.clearDocTimer(docId);
@@ -237,6 +253,8 @@ export class ParseTaskManager {
     this.queues.delete(docId);
     this.pinned.delete(docId);
     this.reparseSet.delete(docId);
+    this.retrySet.delete(docId);
+    this.batches.delete(docId);
     for (const key of [...this.reparseFailures.keys()]) {
       if (key.startsWith(`${docId}:`)) this.reparseFailures.delete(key);
     }
@@ -267,25 +285,7 @@ export class ParseTaskManager {
     // 阅读位置上报 = 客户端活动（会话存续，Issue #6）；当前页记录用于 pacing 豁免。
     this.touch(docId);
     this.currentPage.set(docId, page);
-    const order = [];
-    for (let p = page; p <= doc.pageCount; p += 1) order.push(p);
-    for (let p = 1; p < page; p += 1) order.push(p);
-    // 置顶页在前（按置顶顺序），其余按阅读顺序重排（B1：全部走轻量状态索引）。
-    const pinned = [...(this.pinned.get(docId) ?? [])];
-    const pinnedSet = new Set(pinned);
-    const reparseSet = this.reparseSet.get(docId) ?? null;
-    const queue = [...pinned, ...order.filter((p) => !pinnedSet.has(p))].filter((p) => {
-      if (this.isRunning(docId, p)) return false;
-      // 重新解析任务（已成功页的重解析标记）保留在队列，不因已有落盘记录被清除（Issue #9）。
-      if (reparseSet?.has(p)) return true;
-      // 无落盘记录 = 未开始；成功/失败页均不自动入队。
-      return !this.store.getStatus(docId, p);
-    });
-    // 清理已有落盘结果的置顶标记（成功复用/失败显式重试均已处理）；
-    // 重新解析任务例外：置顶标记保留到实际派发（claimNext 消耗，Issue #9）。
-    for (const p of pinned) {
-      if (this.store.getStatus(docId, p) && !reparseSet?.has(p)) this.pinned.get(docId)?.delete(p);
-    }
+    const queue = this.buildPriorityQueue(docId, page);
     this.setQueue(docId, queue);
     // 扫全会话管理：文档首次上报（无进行中会话）授予开局填充额度——立即填满
     // 所有并发槽，不做 pacing；pacing 只作用于后续背景派发。
@@ -295,6 +295,43 @@ export class ParseTaskManager {
     if (queue.length > 0 || this.running.has(docId)) this.sweepSessions.add(docId);
     else this.sweepSessions.delete(docId);
     this.pump();
+    return queue;
+  }
+
+  /**
+   * 按「当前页 → 后续页 → 前置页」构建未开始任务队列（Issue #5 优先规则）。
+   *
+   * 只收未开始（无记录且未运行）的任务与批量任务（reparseSet 替换语义 Issue #9、
+   * retrySet 失败页重试 Issue #36）：进行中的页不取消、不重复入队；显式请求置顶
+   * （pinned）的页保持在队首。updateReadingPosition 与批量重新解析（Issue #36）
+   * 共用，保证两类入口的调度优先级语义一致。
+   */
+  buildPriorityQueue(docId, page) {
+    const doc = this.library.getDocument(docId);
+    const order = [];
+    for (let p = page; p <= doc.pageCount; p += 1) order.push(p);
+    for (let p = 1; p < page; p += 1) order.push(p);
+    const pinned = [...(this.pinned.get(docId) ?? [])];
+    const pinnedSet = new Set(pinned);
+    const reparseSet = this.reparseSet.get(docId) ?? null;
+    const retrySet = this.retrySet.get(docId) ?? null;
+    const queue = [...pinned, ...order.filter((p) => !pinnedSet.has(p))].filter((p) => {
+      if (this.isRunning(docId, p)) return false;
+      // 重新解析任务（已成功页的重解析标记）保留在队列，不因已有落盘记录被清除（Issue #9）。
+      if (reparseSet?.has(p)) return true;
+      // 批量失败页重试任务保留在队列，不因已有 failed 记录被清除——否则「仅解析
+      // 失败页」批次在并发阅读位置上报下被静默丢弃、永不完成（Issue #36）。
+      if (retrySet?.has(p)) return true;
+      // 无落盘记录 = 未开始；成功/失败页均不自动入队。
+      return !this.store.getStatus(docId, p);
+    });
+    // 清理已有落盘结果的置顶标记（成功复用/失败显式重试均已处理）；
+    // 重新解析/批量重试任务例外：置顶标记保留到实际派发（claimNext 消耗）。
+    for (const p of pinned) {
+      if (this.store.getStatus(docId, p) && !reparseSet?.has(p) && !retrySet?.has(p)) {
+        this.pinned.get(docId)?.delete(p);
+      }
+    }
     return queue;
   }
 
@@ -365,6 +402,141 @@ export class ParseTaskManager {
     }
     this.enqueuePinned(docId, page);
     return 'started';
+  }
+
+  /* ---------------- 批量重新解析（Issue #36） ---------------- */
+
+  /** 当前批量操作进度（无则 null）；供进度接口与界面展示完成/失败计数。 */
+  batchProgress(docId) {
+    const batch = this.batches.get(docId);
+    if (!batch) return null;
+    return {
+      kind: batch.kind,
+      total: batch.total,
+      completed: batch.completed,
+      failed: batch.failed,
+      done: batch.completed + batch.failed >= batch.total,
+    };
+  }
+
+  /** 批量任务结算：页属于当前批量时计入完成/失败计数（供进度接口观察）。 */
+  recordBatchSettlement(docId, page, failed) {
+    const batch = this.batches.get(docId);
+    if (!batch || !batch.pages.has(page)) return;
+    if (failed) batch.failed += 1;
+    else batch.completed += 1;
+  }
+
+  /**
+   * 仅解析失败页（Issue #36）：严格选择因运行失败且**没有任何解析结果**的页
+   * （落盘记录 status === 'failed'）置顶重试。
+   *
+   * - 保留旧成果的失败页（重新解析失败 → 记录仍 succeeded）不在范围；
+   * - 尚未解析页（idle）不属于本批量：继续既有调度队列（置顶重试插队首，
+   *   队列其余部分保持不变）；
+   * - 重试沿用显式解析请求语义（start()：成功后替换失败记录）；
+   * - page 参数为当前阅读页：失败页之间按「当前页 → 后续页 → 前置页」排序。
+   */
+  startRetryFailed(docId, { page } = {}) {
+    const doc = this.library.getDocument(docId);
+    if (!doc) throw new DoclingServiceError('document not found', { status: 404 });
+    this.touch(docId);
+    const failedPages = [];
+    for (let p = 1; p <= doc.pageCount; p += 1) {
+      if (this.store.getStatus(docId, p)?.status === 'failed') failedPages.push(p);
+    }
+    if (failedPages.length === 0) return { pages: [], batch: null };
+    const current = Number.isInteger(page) && page >= 1 ? page : (this.currentPage.get(docId) ?? 1);
+    const order = [];
+    for (let p = current; p <= doc.pageCount; p += 1) order.push(p);
+    for (let p = 1; p < current; p += 1) order.push(p);
+    // 排除已在队列/运行中的页（幂等：不重复入队）。
+    const pages = order.filter(
+      (p) => failedPages.includes(p) && !this.isRunning(docId, p) && !this.isQueued(docId, p),
+    );
+    if (pages.length === 0) return { pages: [], batch: null };
+    const batch = {
+      kind: 'retry-failed',
+      total: pages.length,
+      completed: 0,
+      failed: 0,
+      pages: new Set(pages),
+      startedAt: new Date().toISOString(),
+    };
+    this.batches.set(docId, batch);
+    // 重试标记：排队中/运行中的重试任务受队列重排保护（阅读位置上报不降级、
+    // 不清置顶、不因 failed 记录被过滤），派发结算后移除——否则批次在并发阅读
+    // 位置上报下被静默丢弃、永不完成（Issue #36 Spec B1）。
+    let retryPages = this.retrySet.get(docId);
+    if (!retryPages) {
+      retryPages = new Set();
+      this.retrySet.set(docId, retryPages);
+    }
+    for (const p of pages) retryPages.add(p);
+    // 失败页按优先顺序置顶插入队首（显式重试语义：置顶 + 免 pacing，不被
+    // 后续阅读位置重排降级）；既有队列（尚未解析页）保持在其后。
+    const queue = this.queues.get(docId);
+    if (!queue) this.setQueue(docId, []);
+    for (const p of pages) {
+      let set = this.pinned.get(docId);
+      if (!set) {
+        set = new Set();
+        this.pinned.set(docId, set);
+      }
+      set.add(p);
+      const target = this.queues.get(docId);
+      const index = target.indexOf(p);
+      if (index >= 0) target.splice(index, 1);
+      target.unshift(p);
+    }
+    if (!this.sweepSessions.has(docId) && this.queues.get(docId)?.length) {
+      this.sweepSessions.add(docId);
+    }
+    this.pump();
+    return { pages, batch: this.batchProgress(docId) };
+  }
+
+  /**
+   * 全部重新解析（Issue #36）：对当前打开的整份 PDF 逐页重新解析。
+   *
+   * - 沿用 #5 调度语义：全部页标记替换语义（reparseSet）后按「当前页 → 后续页 →
+   *   前置页」重建队列（当前页豁免 pacing；非当前页为背景派发，受 pacing 约束）；
+   * - 已成功页成功后整体替换解析并清除旧绑定译文（runReparse 链路）；失败页等同
+   *   显式解析；失败保留旧成果（Issue #9）；
+   * - 页任务完成时计入批量进度（completed/failed），供进度接口与界面展示。
+   */
+  startReparseAll(docId, { page } = {}) {
+    const doc = this.library.getDocument(docId);
+    if (!doc) throw new DoclingServiceError('document not found', { status: 404 });
+    this.touch(docId);
+    const allPages = [];
+    for (let p = 1; p <= doc.pageCount; p += 1) allPages.push(p);
+    for (const p of allPages) {
+      let set = this.reparseSet.get(docId);
+      if (!set) {
+        set = new Set();
+        this.reparseSet.set(docId, set);
+      }
+      set.add(p);
+    }
+    const current = Number.isInteger(page) && page >= 1 ? page : (this.currentPage.get(docId) ?? 1);
+    const queue = this.buildPriorityQueue(docId, current);
+    this.setQueue(docId, queue);
+    if (!this.sweepSessions.has(docId)) {
+      this.openingBurst.set(docId, this.concurrency);
+    }
+    this.sweepSessions.add(docId);
+    const batch = {
+      kind: 'reparse-all',
+      total: allPages.length,
+      completed: 0,
+      failed: 0,
+      pages: new Set(allPages),
+      startedAt: new Date().toISOString(),
+    };
+    this.batches.set(docId, batch);
+    this.pump();
+    return { total: allPages.length, batch: this.batchProgress(docId) };
   }
 
   /* ---------------- 派发与执行 ---------------- */
@@ -489,9 +661,15 @@ export class ParseTaskManager {
       while (queue.length > 0) {
         const page = queue[0];
         const status = this.store.getStatus(docId, page);
-        // 重新解析任务（已成功页的重解析标记）不是陈旧条目：不丢弃，照常派发（Issue #9）。
+        // 重新解析任务（已成功页的重解析标记）与批量失败页重试任务（failed 记录）
+        // 都不是陈旧条目：不丢弃，照常派发（Issue #9 / Issue #36）。
         const reparsePending = this.reparseSet.get(docId)?.has(page) ?? false;
-        if (!reparsePending && (this.isRunning(docId, page) || status?.status === 'succeeded')) {
+        const retryPending = this.retrySet.get(docId)?.has(page) ?? false;
+        if (
+          !reparsePending &&
+          !retryPending &&
+          (this.isRunning(docId, page) || status?.status === 'succeeded')
+        ) {
           // 失效条目出队丢弃（成功页复用持久化结果；运行中页不该留在队列）。
           queue.shift();
           this.pinned.get(docId)?.delete(page);
@@ -548,8 +726,10 @@ export class ParseTaskManager {
     // 重新解析任务（Issue #9）：派发时确定替换语义（reparseSet 标记在完成时移除，
     // 供状态端点区分「重新解析中」）。
     const isReparse = this.reparseSet.get(docId)?.has(page) ?? false;
+    let taskFailed = false;
     const task = (isReparse ? this.runReparse(docId, page, requestedAt) : this.run(docId, page, requestedAt))
       .catch((err) => {
+        taskFailed = true;
         console.error(`parse failed (doc=${docId} page=${page}): ${err.message}`);
         // 重新解析失败不落盘（保留原解析与译文——不覆盖 succeeded 记录）：
         // 失败原因已由 runReparse 记入内存 reparseFailures，由状态端点反馈。
@@ -562,6 +742,10 @@ export class ParseTaskManager {
         set.delete(page);
         if (set.size === 0) this.running.delete(docId);
         if (isReparse) this.reparseSet.get(docId)?.delete(page);
+        // 批量失败页重试标记随派发结算移除（后续重试批次可重新标记，Issue #36）。
+        this.retrySet.get(docId)?.delete(page);
+        // 批量操作进度（Issue #36）：页面结算计入完成/失败计数。
+        this.recordBatchSettlement(docId, page, taskFailed);
         // 转换耗时 = 派发 → succeeded/failed（不含排队等待），滚动样本供动态 pacing。
         const started = this.dispatchTimes.get(durationKey);
         if (started !== undefined) {
@@ -649,8 +833,26 @@ export class ParseTaskManager {
     return persisted;
   }
 
+  /**
+   * 图片区域原页裁剪补齐（Issue #36）：布局数据存在时，为缺裁剪的有效图片区域
+   * （矢量图等 Docling 未提供内嵌裁剪者）按区域原始框从单页 PDF 渲染生成原页
+   * 裁剪（写入 layout.regions[].crop，随页记录/成果包持久；不参与 parseId）。
+   * 尽力而为：渲染失败仅记日志（阅读器占位降级），不阻断解析落盘。
+   */
+  async attachCrops(docId, page, pageBytes, result) {
+    if (!result?.layout) return;
+    const attached = await attachRegionCropsSafe(
+      { pageBytes, layout: result.layout, blocks: result.blocks },
+      (err) => console.warn(`region crop generation failed (doc=${docId} page=${page}): ${err.message}`),
+    );
+    if (attached) {
+      console.log(`region crops attached (doc=${docId} page=${page})`);
+    }
+  }
+
   async run(docId, page, requestedAt) {
     const { result, pageBytes } = await this.convertPage(docId, page);
+    await this.attachCrops(docId, page, pageBytes, result);
     await this.persistParseResult(docId, page, {
       parseId: result.parseId,
       blocks: result.blocks,
@@ -675,6 +877,7 @@ export class ParseTaskManager {
       const previous = this.store.getRecord(docId, page);
       const previousParseId = previous?.status === 'succeeded' ? previous.parseId : null;
       const { result, pageBytes } = await this.convertPage(docId, page);
+      await this.attachCrops(docId, page, pageBytes, result);
       // ①+② 在同一文档锁临界区内：写前存在性检查（删除联动，Issue #11）→
       // 原子写新页记录（整体替换该页解析，新 parseId）→ 清除旧身份绑定译文
       //（解析身份变化时；与该文件在途写入串行）。文档已删除时整体丢弃：
@@ -777,6 +980,8 @@ export function buildParseProgress({ store, library, tasks, docId }) {
     pageCount: doc.pageCount,
     total: doc.pageCount,
     ...counts,
+    // 批量操作进度（Issue #36）：retry-failed / reparse-all 的完成数与失败页数。
+    batch: tasks ? tasks.batchProgress(docId) : null,
     pages,
   };
 }

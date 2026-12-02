@@ -94,8 +94,27 @@ export const updateReadingPosition = (id, page) =>
     body: JSON.stringify({ page }),
   });
 
-/** 整本解析进度：逐页状态 + 整体计数 + 失败原因。 */
+/** 整本解析进度：逐页状态 + 整体计数 + 失败原因 + 批量操作进度（Issue #36）。 */
 export const fetchParseProgress = (id) => request(`/api/documents/${id}/parse/progress`);
+
+/**
+ * 仅解析失败页（Issue #36）：严格选择运行失败且没有任何解析结果的页置顶重试；
+ * page 为当前阅读页（失败页按当前页优先排序）。无失败页时 retriedPages 为空。
+ */
+export const retryFailedPages = (id, page) =>
+  request(`/api/documents/${id}/parse/retry-failed`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(page != null ? { page } : {}),
+  });
+
+/** 全部重新解析（Issue #36）：对当前打开的整份 PDF 逐页重新解析（当前页优先）。 */
+export const reparseAllPages = (id, page) =>
+  request(`/api/documents/${id}/parse/reparse-all`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(page != null ? { page } : {}),
+  });
 
 /* ---------------- 选词查词：ECDICT 离线词典（Issue #7） ---------------- */
 

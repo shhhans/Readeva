@@ -1,0 +1,552 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.2.0",
+  "name": "readeva-fixture-layout-page",
+  "body": {
+    "self_ref": "#/body",
+    "children": [
+      {
+        "$ref": "#/texts/0"
+      },
+      {
+        "$ref": "#/texts/1"
+      },
+      {
+        "$ref": "#/texts/2"
+      },
+      {
+        "$ref": "#/tables/0"
+      },
+      {
+        "$ref": "#/pictures/0"
+      }
+    ],
+    "content_layer": "body",
+    "name": "_root_",
+    "label": "unspecified"
+  },
+  "groups": [],
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "label": "title",
+      "prov": [
+        {
+          "page_no": 1,
+          "bbox": {
+            "l": 56,
+            "t": 40,
+            "r": 320,
+            "b": 70,
+            "coord_origin": "TOPLEFT"
+          },
+          "charspan": [
+            0,
+            27
+          ]
+        }
+      ],
+      "text": "Layout fixture: region tree (Issue #35)"
+    },
+    {
+      "self_ref": "#/texts/1",
+      "label": "paragraph",
+      "prov": [
+        {
+          "page_no": 1,
+          "bbox": {
+            "l": 56,
+            "t": 90,
+            "r": 540,
+            "b": 150,
+            "coord_origin": "TOPLEFT"
+          },
+          "charspan": [
+            0,
+            200
+          ]
+        }
+      ],
+      "text": "The reader organizes extracted text into layout regions with line level units preserved."
+    },
+    {
+      "self_ref": "#/texts/2",
+      "label": "paragraph",
+      "prov": [
+        {
+          "page_no": 1,
+          "bbox": {
+            "l": 56,
+            "t": 170,
+            "r": 540,
+            "b": 260,
+            "coord_origin": "TOPLEFT"
+          },
+          "charspan": [
+            0,
+            220
+          ]
+        }
+      ],
+      "text": "Clicking a text unit locates its text box on the original page. Region frames stay locatable through their borders. Hovering only highlights; clicking scrolls."
+    },
+    {
+      "self_ref": "#/texts/3",
+      "label": "page_footer",
+      "content_layer": "furniture",
+      "prov": [
+        {
+          "page_no": 1,
+          "bbox": {
+            "l": 56,
+            "t": 790,
+            "r": 540,
+            "b": 800,
+            "coord_origin": "TOPLEFT"
+          }
+        }
+      ],
+      "text": "Layout fixture footer: verify identity of furniture content"
+    }
+  ],
+  "pictures": [
+    {
+      "self_ref": "#/pictures/0",
+      "label": "picture",
+      "prov": [
+        {
+          "page_no": 1,
+          "bbox": {
+            "l": 430,
+            "t": 300,
+            "r": 540,
+            "b": 380,
+            "coord_origin": "TOPLEFT"
+          }
+        }
+      ],
+      "image": {
+        "mimetype": "image/png",
+        "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGNwDv6PFTEMLQkAYRFlQUWvBoMAAAAASUVORK5CYII="
+      }
+    }
+  ],
+  "tables": [
+    {
+      "self_ref": "#/tables/0",
+      "label": "table",
+      "prov": [
+        {
+          "page_no": 1,
+          "bbox": {
+            "l": 56,
+            "t": 300,
+            "r": 400,
+            "b": 400,
+            "coord_origin": "TOPLEFT"
+          }
+        }
+      ],
+      "data": {
+        "num_rows": 2,
+        "num_cols": 2,
+        "table_cells": [
+          {
+            "cell_id": 0,
+            "text": "Header A",
+            "start_row_offset_idx": 0,
+            "end_row_offset_idx": 1,
+            "start_col_offset_idx": 0,
+            "end_col_offset_idx": 1,
+            "column_header": true,
+            "bbox": {
+              "l": 60,
+              "t": 536.89,
+              "r": 225,
+              "b": 496.89,
+              "coord_origin": "BOTTOMLEFT"
+            }
+          },
+          {
+            "cell_id": 1,
+            "text": "Header B",
+            "start_row_offset_idx": 0,
+            "end_row_offset_idx": 1,
+            "start_col_offset_idx": 1,
+            "end_col_offset_idx": 2,
+            "column_header": true,
+            "bbox": {
+              "l": 225,
+              "t": 536.89,
+              "r": 395,
+              "b": 496.89,
+              "coord_origin": "BOTTOMLEFT"
+            }
+          },
+          {
+            "cell_id": 2,
+            "text": "Alpha",
+            "start_row_offset_idx": 1,
+            "end_row_offset_idx": 2,
+            "start_col_offset_idx": 0,
+            "end_col_offset_idx": 1,
+            "column_header": false,
+            "bbox": {
+              "l": 60,
+              "t": 496.89,
+              "r": 225,
+              "b": 446.89,
+              "coord_origin": "BOTTOMLEFT"
+            }
+          },
+          {
+            "cell_id": 3,
+            "text": "Beta",
+            "start_row_offset_idx": 1,
+            "end_row_offset_idx": 2,
+            "start_col_offset_idx": 1,
+            "end_col_offset_idx": 2,
+            "column_header": false,
+            "bbox": null
+          }
+        ],
+        "grid": [
+          [
+            {
+              "$ref": "#/tables/0/data/table_cells/0"
+            },
+            {
+              "$ref": "#/tables/0/data/table_cells/1"
+            }
+          ],
+          [
+            {
+              "$ref": "#/tables/0/data/table_cells/2"
+            },
+            {
+              "$ref": "#/tables/0/data/table_cells/3"
+            }
+          ]
+        ]
+      }
+    }
+  ],
+  "pages": {
+    "1": {
+      "page_no": 1,
+      "size": {
+        "width": 595.28,
+        "height": 841.89
+      }
+    }
+  },
+  "readeva_layout": {
+    "regions": [
+      {
+        "clusterId": 0,
+        "pageNo": 1,
+        "label": "title",
+        "confidence": 0.98,
+        "bbox": {
+          "l": 50,
+          "t": 35,
+          "r": 330,
+          "b": 75,
+          "coord_origin": "TOPLEFT"
+        }
+      },
+      {
+        "clusterId": 1,
+        "pageNo": 1,
+        "label": "text",
+        "confidence": 0.94,
+        "bbox": {
+          "l": 52,
+          "t": 85,
+          "r": 545,
+          "b": 155,
+          "coord_origin": "TOPLEFT"
+        }
+      },
+      {
+        "clusterId": 2,
+        "pageNo": 1,
+        "label": "text",
+        "confidence": 0.91,
+        "bbox": {
+          "l": 52,
+          "t": 165,
+          "r": 545,
+          "b": 265,
+          "coord_origin": "TOPLEFT"
+        }
+      },
+      {
+        "clusterId": 3,
+        "pageNo": 1,
+        "label": "table",
+        "confidence": 0.96,
+        "bbox": {
+          "l": 50,
+          "t": 295,
+          "r": 405,
+          "b": 405,
+          "coord_origin": "TOPLEFT"
+        }
+      },
+      {
+        "clusterId": 4,
+        "pageNo": 1,
+        "label": "picture",
+        "confidence": 0.88,
+        "bbox": {
+          "l": 425,
+          "t": 295,
+          "r": 545,
+          "b": 385,
+          "coord_origin": "TOPLEFT"
+        }
+      },
+      {
+        "clusterId": 5,
+        "pageNo": 1,
+        "label": "page_footer",
+        "confidence": 0.93,
+        "bbox": {
+          "l": 56,
+          "t": 788,
+          "r": 540,
+          "b": 802,
+          "coord_origin": "TOPLEFT"
+        }
+      },
+      {
+        "clusterId": 6,
+        "pageNo": 1,
+        "label": "text",
+        "confidence": 0.31,
+        "bbox": {
+          "l": 300,
+          "t": 500,
+          "r": 560,
+          "b": 560,
+          "coord_origin": "TOPLEFT"
+        }
+      },
+      {
+        "clusterId": 7,
+        "pageNo": 1,
+        "label": "picture",
+        "confidence": 0.9,
+        "bbox": {
+          "l": 425,
+          "t": 400,
+          "r": 545,
+          "b": 480,
+          "coord_origin": "TOPLEFT"
+        }
+      },
+      {
+        "clusterId": 8,
+        "pageNo": 1,
+        "label": "picture",
+        "confidence": 0.72
+      },
+      {
+        "clusterId": 9,
+        "pageNo": 1,
+        "label": "picture",
+        "confidence": 0.66,
+        "bbox": {
+          "l": 100,
+          "t": 600,
+          "r": 100,
+          "b": 620,
+          "coord_origin": "TOPLEFT"
+        }
+      }
+    ],
+    "cells": [
+      {
+        "index": 0,
+        "pageNo": 1,
+        "text": "Layout fixture: region tree (Issue #35)",
+        "bbox": {
+          "l": 56,
+          "t": 40,
+          "r": 320,
+          "b": 70,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1,
+        "primaryClusterId": 0
+      },
+      {
+        "index": 1,
+        "pageNo": 1,
+        "text": "The reader organizes extracted text into layout",
+        "bbox": {
+          "l": 56,
+          "t": 90,
+          "r": 540,
+          "b": 115,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1,
+        "primaryClusterId": 1
+      },
+      {
+        "index": 2,
+        "pageNo": 1,
+        "text": "regions with line level units preserved.",
+        "bbox": {
+          "l": 56,
+          "t": 120,
+          "r": 540,
+          "b": 148,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1,
+        "primaryClusterId": 1
+      },
+      {
+        "index": 3,
+        "pageNo": 1,
+        "text": "Clicking a text unit locates its text box on the original page.",
+        "bbox": {
+          "l": 56,
+          "t": 170,
+          "r": 540,
+          "b": 196,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1,
+        "primaryClusterId": 2
+      },
+      {
+        "index": 4,
+        "pageNo": 1,
+        "text": "Region frames stay locatable through their borders.",
+        "bbox": {
+          "l": 56,
+          "t": 200,
+          "r": 540,
+          "b": 228,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1,
+        "primaryClusterId": 2
+      },
+      {
+        "index": 5,
+        "pageNo": 1,
+        "text": "Hovering only highlights; clicking scrolls.",
+        "bbox": {
+          "l": 56,
+          "t": 232,
+          "r": 540,
+          "b": 258,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1,
+        "primaryClusterId": 2
+      },
+      {
+        "index": 6,
+        "pageNo": 1,
+        "text": "Header A Header B Alpha Beta",
+        "bbox": {
+          "l": 60,
+          "t": 305,
+          "r": 395,
+          "b": 395,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1,
+        "primaryClusterId": 3
+      },
+      {
+        "index": 7,
+        "pageNo": 1,
+        "text": "Stray text without any region assignment.",
+        "bbox": {
+          "l": 56,
+          "t": 430,
+          "r": 400,
+          "b": 452,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1,
+        "primaryClusterId": 99
+      },
+      {
+        "index": 8,
+        "pageNo": 1,
+        "text": "Layout fixture footer: verify identity of furniture content",
+        "bbox": {
+          "l": 56,
+          "t": 790,
+          "r": 540,
+          "b": 800,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1,
+        "primaryClusterId": 5
+      },
+      {
+        "index": 9,
+        "pageNo": 1,
+        "text": "Caption line one inside the picture region.",
+        "bbox": {
+          "l": 430,
+          "t": 340,
+          "r": 540,
+          "b": 360,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1,
+        "primaryClusterId": 4
+      },
+      {
+        "index": 10,
+        "pageNo": 1,
+        "text": "Cabin pressure note stays expandable.",
+        "bbox": {
+          "l": 430,
+          "t": 360,
+          "r": 540,
+          "b": 380,
+          "coord_origin": "TOPLEFT"
+        },
+        "confidence": 1,
+        "primaryClusterId": 4
+      }
+    ],
+    "itemClusters": [
+      {
+        "ref": "#/texts/0",
+        "clusterId": 0
+      },
+      {
+        "ref": "#/texts/1",
+        "clusterId": 1
+      },
+      {
+        "ref": "#/texts/2",
+        "clusterId": 2
+      },
+      {
+        "ref": "#/tables/0",
+        "clusterId": 3
+      },
+      {
+        "ref": "#/pictures/0",
+        "clusterId": 4
+      },
+      {
+        "ref": "#/texts/3",
+        "clusterId": 5
+      }
+    ]
+  }
+}
