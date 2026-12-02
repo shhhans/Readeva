@@ -67,9 +67,19 @@ export function startMockDocling({
   };
 
   const server = http.createServer(async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = Buffer.concat(chunks);
+    // 被测服务可能被树杀（stopService/taskkill）：客户端中途断开时，请求体读取以
+    // `Error: aborted`（node:_http_server abortIncoming）抛出。mock 与测试同进程，
+    // 这里若不捕获，会成为 worker 进程的未处理 rejection，被 Playwright 归因到
+    // 当前用例并误报 `Error: aborted`（main CI run 46693132195 并发钳制用例即此因）。
+    // 静默终止本次请求即可：调用方已死亡，响应无人接收。
+    let body;
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      body = Buffer.concat(chunks);
+    } catch {
+      return;
+    }
     const url = new URL(req.url, 'http://mock-docling');
 
     if (req.method === 'POST' && url.pathname === '/v1/convert/file/async') {
