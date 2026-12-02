@@ -24,7 +24,7 @@ jobs:
       - run: ruff check docling_service tests/python
       - run: ruff format --check docling_service tests/python
       - run: python -m py_compile docling_service/__init__.py docling_service/runtime.py docling_service/main.py
-      - run: python -c "import docling_service, docling_service.runtime as rt; assert rt.load_service_config({}).device == 'cpu'"
+      - run: python -c "import docling_service, docling_service.runtime as rt; assert rt.load_service_config({}).device == 'auto'"
       - run: python -m unittest discover -s tests/python -p "test_*.py" -v
 
   test:

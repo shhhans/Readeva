@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import unittest
 
-from docling_service.runtime import ServiceConfig, TaskRecord, TaskStore, load_service_config
+from docling_service.runtime import (
+    ServiceConfig,
+    TaskRecord,
+    TaskStore,
+    format_startup_config_line,
+    load_service_config,
+)
 
 
 class FakeClock:
@@ -19,18 +25,31 @@ class FakeClock:
 
 
 class LoadServiceConfigTests(unittest.TestCase):
-    def test_defaults_are_conservative_for_low_pagefile_machines(self) -> None:
+    def test_defaults_enable_auto_gpu_acceleration(self) -> None:
+        # 无环境变量时默认恢复自动 GPU 加速：device=auto（Docling 自行探测 CUDA 等
+        # 加速器，不可用回退 CPU）、num_threads=4；max_workers/任务表有界默认不变。
         cfg = load_service_config({})
         self.assertEqual(
             cfg,
             ServiceConfig(
-                device="cpu",
-                num_threads=2,
+                device="auto",
+                num_threads=4,
                 max_workers=2,
                 max_completed_tasks=16,
                 task_ttl_seconds=600.0,
             ),
         )
+
+    def test_explicit_cpu_and_thread_overrides_are_preserved(self) -> None:
+        # 显式覆盖仍生效：cpu 强制走 CPU（不自动探测），线程数可显式降配。
+        cfg = load_service_config(
+            {
+                "READEVA_DOCLING_DEVICE": "cpu",
+                "READEVA_DOCLING_NUM_THREADS": "2",
+            },
+        )
+        self.assertEqual(cfg.device, "cpu")
+        self.assertEqual(cfg.num_threads, 2)
 
     def test_valid_env_overrides(self) -> None:
         cfg = load_service_config(
@@ -68,6 +87,45 @@ class LoadServiceConfigTests(unittest.TestCase):
             with self.subTest(env=env):
                 with self.assertRaises(ValueError):
                     load_service_config(env)
+
+
+class FormatStartupConfigLineTests(unittest.TestCase):
+    """启动日志行：一次清晰输出请求 device / Docling 实际解析 device / 线程 / 工作池。"""
+
+    def test_line_contains_all_values_on_a_single_line(self) -> None:
+        line = format_startup_config_line(
+            requested_device="auto",
+            resolved_device="cuda:0",
+            num_threads=4,
+            max_workers=2,
+        )
+        self.assertNotIn("\n", line)
+        self.assertIn("device=auto", line)
+        self.assertIn("resolved: cuda:0", line)
+        self.assertIn("num_threads=4", line)
+        self.assertIn("max_workers=2", line)
+
+    def test_resolved_device_is_not_an_inference_of_requested(self) -> None:
+        # 请求 auto 而实际落到 CPU 时，日志必须如实区分请求值与解析值。
+        line = format_startup_config_line(
+            requested_device="auto",
+            resolved_device="cpu",
+            num_threads=4,
+            max_workers=2,
+        )
+        self.assertIn("device=auto", line)
+        self.assertIn("resolved: cpu", line)
+
+    def test_explicit_cpu_reports_matching_resolution(self) -> None:
+        line = format_startup_config_line(
+            requested_device="cpu",
+            resolved_device="cpu",
+            num_threads=2,
+            max_workers=2,
+        )
+        self.assertIn("device=cpu", line)
+        self.assertIn("resolved: cpu", line)
+        self.assertIn("num_threads=2", line)
 
 
 class TaskStoreTests(unittest.TestCase):
