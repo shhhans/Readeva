@@ -46,6 +46,7 @@ export class ParseTaskManager {
     adapter,
     library,
     translations = null,
+    wordNotes = null,
     concurrency = 2,
     sweepDelayMs = 0,
     sweepPacingFactor = 0.5,
@@ -56,6 +57,8 @@ export class ParseTaskManager {
     this.library = library;
     // 译文存储（Issue #9）：重新解析替换成功后清除旧 parseId 绑定的译文文件。
     this.translations = translations;
+    // 保存产物存储（Issue #56）：重新解析替换成功后同样清除旧 parseId 绑定的产物。
+    this.wordNotes = wordNotes;
     const parsed = Number(concurrency);
     // 并发上限与解析服务能力匹配，默认 2（docling_service 线程池同步为 2），最小 1；
     // 本机 2GB pagefile 下 2 是稳妥上限。
@@ -893,6 +896,7 @@ export class ParseTaskManager {
         });
         if (previousParseId && previousParseId !== result.parseId) {
           await this.clearBoundTranslations(docId, previousParseId);
+          await this.clearBoundWordNotes(docId, previousParseId);
         }
         persisted = true;
       });
@@ -923,6 +927,21 @@ export class ParseTaskManager {
       await this.translations.clear(docId, parseId);
     } catch (err) {
       console.warn(`clear bound translations failed (doc=${docId} parseId=${parseId}): ${err.message}`);
+    }
+  }
+
+  /** 清除绑定某次解析的保存产物（Issue #56）；失败只记日志（不影响解析替换结果）。 */
+  async clearBoundWordNotes(docId, parseId) {
+    if (!this.wordNotes) {
+      console.warn(
+        `word note store unavailable; skip clearing word notes (doc=${docId} parseId=${parseId})`,
+      );
+      return;
+    }
+    try {
+      await this.wordNotes.clear(docId, parseId);
+    } catch (err) {
+      console.warn(`clear bound word notes failed (doc=${docId} parseId=${parseId}): ${err.message}`);
     }
   }
 

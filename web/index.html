@@ -147,7 +147,10 @@
             <header class="qp-header">
               <span id="qp-kind" class="qp-kind"></span>
               <span id="qp-source" class="qp-source-tag" hidden></span>
+              <!-- 显式保存入口（Issue #56）：仅成功查词结果可保存；状态与失败重试提示随按钮呈现 -->
+              <span id="qp-save-status" class="qp-save-status" hidden></span>
               <span class="spacer"></span>
+              <button id="qp-save" type="button" class="qp-save" hidden>保存释义</button>
               <button id="qp-close" type="button" title="关闭查询浮层" aria-label="关闭查询浮层">×</button>
             </header>
             <div id="qp-body" class="qp-body">

@@ -1,6 +1,12 @@
-import { fetchTranslateService, requestSelectionPreview, requestWordLookup } from './api.js';
-import { DEFAULT_TARGET_LANGUAGE, LANGUAGE_LABELS, truncatePreview } from './dom-utils.js';
+import { fetchTranslateService, requestSelectionPreview, requestWordLookup, requestSaveWordNote } from './api.js';
+import {
+  DEFAULT_TARGET_LANGUAGE,
+  LANGUAGE_LABELS,
+  renderMultilineText,
+  truncatePreview,
+} from './dom-utils.js';
 import { BLOCKS_CHANGED_EVENT } from './parse-panel.js';
+import { WORD_NOTE_SAVED_EVENT } from './word-notes.js';
 import { WORD_SELECTION_CLEAR_EVENT, WORD_SELECTION_QUERY_EVENT } from './word-selection.js';
 
 /** 浮层与视口边缘的最小间距（像素）。 */
@@ -81,17 +87,26 @@ function formatExchange(raw) {
     .filter(Boolean);
 }
 
-/** 渲染按 “\n” 分行的纯文本行（无 HTML 注入）。 */
-function renderLines(el, raw) {
-  const lines = String(raw ?? '')
-    .split('\n')
-    .filter((line) => line.trim());
-  el.replaceChildren();
-  lines.forEach((line, index) => {
-    if (index > 0) el.append(document.createElement('br'));
-    el.append(document.createTextNode(line));
-  });
-  return lines.length;
+/** 渲染按 “\n” 分行的纯文本行（无 HTML 注入；共享实现在 dom-utils.js）。 */
+const renderLines = renderMultilineText;
+
+/**
+ * 保存产物的结果内容（Issue #56）：成功查词结果的释义文本——词典命中取「释义 +
+ * 英释」按行组合，LLM 解释取解释文本。该文本即产物结果内容（参与服务端内容身
+ * 份计算）；无法取得结果文本时返回空串（不提供保存入口）。
+ */
+function composeNoteResultText(payload) {
+  if (!payload) return '';
+  if (payload.source === 'dictionary') {
+    const entry = payload.entry ?? {};
+    return [entry.translation, entry.definition]
+      .filter((part) => typeof part === 'string' && part.trim())
+      .join('\n');
+  }
+  if (payload.source === 'llm') {
+    return typeof payload.explanation === 'string' ? payload.explanation.trim() : '';
+  }
+  return '';
 }
 
 /**
@@ -106,7 +121,9 @@ function renderLines(el, raw) {
  * - 会话缓存：仅当前文档本次打开期间有效，按查询类型、原文、句子上下文、
  *   解析身份与影响结果的配置（目标语言/引擎模型）完整匹配复用；失败不作成功
  *   缓存；切文档/重开文档后缓存结束生命周期；
- * - 临时查询：查词与翻译预览不产生持久阅读产物、不插入保存结果块。
+ * - 临时查询：查词与翻译预览不产生持久阅读产物、不插入保存结果块；成功的单词查词
+ *   结果可经「保存释义」显式保存为持久产物（Issue #56，经面板根事件交由保存产物
+ *   组件就地挂载/定位；保存失败可重试）。
  *
  * 与选择引擎经面板根上的 DOM CustomEvent 通信（WORD_SELECTION_QUERY_EVENT /
  * WORD_SELECTION_CLEAR_EVENT），组件零直接耦合。
@@ -126,6 +143,8 @@ export class SelectionQuery {
       retry: popover.querySelector('#qp-retry'),
       result: popover.querySelector('#qp-result'),
       footer: popover.querySelector('#qp-footer'),
+      save: popover.querySelector('#qp-save'),
+      saveStatus: popover.querySelector('#qp-save-status'),
     };
     this.docId = null;
     this.page = null;
@@ -159,6 +178,7 @@ export class SelectionQuery {
     this.content.addEventListener('scroll', this.onContentScroll, { passive: true });
     this.el.close.addEventListener('click', () => this.close());
     this.el.retry.addEventListener('click', () => this.retry());
+    this.el.save.addEventListener('click', () => this.saveCurrent().catch(() => {}));
   }
 
   reset() {
@@ -245,6 +265,10 @@ export class SelectionQuery {
       context: typeof detail.context === 'string' ? detail.context : '',
       text: typeof detail.text === 'string' ? detail.text : '',
       rect: detail.rect ?? null,
+      // 真实来源单元与文字范围（Issue #56 显式保存的来源关联；位置不参与产物身份）。
+      unitIds: Array.isArray(detail.unitIds) ? detail.unitIds : [],
+      anchorUnitId: typeof detail.anchorUnitId === 'string' ? detail.anchorUnitId : '',
+      ranges: Array.isArray(detail.ranges) ? detail.ranges : [],
     };
     // 新选择替换旧结果：作废在途响应，重开浮层为加载态。
     this.token += 1;
@@ -382,6 +406,7 @@ export class SelectionQuery {
     this.el.result.hidden = true;
     this.el.footer.replaceChildren();
     this.el.footer.hidden = true;
+    this.renderSaveAction(null);
     this.position(descriptor.rect);
   }
 
@@ -417,7 +442,9 @@ export class SelectionQuery {
       this.renderTranslation(descriptor.text, payload.text ?? '', payload.model ?? '');
     } finally {
       // 结果态按实际高度重新钳制视口：加载态高度 ≠ 结果态高度，仅定位一次会让
-      // 长结果溢出可视区域（Issue #55 R1 Standards B3 / Spec B2）。
+      // 长结果溢出可视区域（Issue #55 R1 Standards B3 / Spec B2）。保存入口随结果
+      // 态呈现（仅成功查词结果；Issue #56）。
+      this.renderSaveAction(descriptor);
       this.position(descriptor.rect);
     }
   }
@@ -436,7 +463,87 @@ export class SelectionQuery {
       this.setNote('');
     }
     this.setStatus(message, { error: true });
+    this.renderSaveAction(null);
     this.position(descriptor.rect);
+  }
+
+  /* ---------------- 保存产物（Issue #56） ---------------- */
+
+  /**
+   * 保存动作（Issue #56）：仅成功的单词查词结果提供「保存释义」入口（浮层头部，
+   * 不增加结果区高度）。失败态、加载态与选文翻译预览（临时查询）不提供——未保存
+   * 的预览不成为持久结果。
+   */
+  renderSaveAction(descriptor) {
+    const payload = descriptor ? this.cache.get(descriptor.key) : null;
+    const resultText = descriptor?.kind === 'lookup' ? composeNoteResultText(payload) : '';
+    if (!descriptor || !resultText || !descriptor.anchorUnitId) {
+      this.el.save.hidden = true;
+      this.el.save.disabled = false;
+      this.el.save.textContent = '保存释义';
+      this.setSaveStatus('');
+      return;
+    }
+    this.el.save.hidden = false;
+    this.el.save.disabled = false;
+    this.el.save.textContent = '保存释义';
+    this.setSaveStatus('');
+  }
+
+  setSaveStatus(text, { error = false } = {}) {
+    this.el.saveStatus.textContent = text ?? '';
+    this.el.saveStatus.hidden = !text;
+    this.el.saveStatus.classList.toggle('is-error', error);
+  }
+
+  /**
+   * 显式保存当前查词结果（Issue #56）：产物身份由服务端按原文与结果内容计算。
+   * 保存成功后经面板根事件通知产物层就地挂载；重复保存定位已有块、保持原插入
+   * 位置；失败就地提示且按钮恢复可重试（保存失败可重试）。
+   */
+  async saveCurrent() {
+    const descriptor = this.current;
+    if (!descriptor || descriptor.kind !== 'lookup' || !this.open) return;
+    if (!this.docId || this.page == null || !this.parseId) return;
+    const payload = this.cache.get(descriptor.key);
+    const resultText = composeNoteResultText(payload);
+    if (!resultText || !descriptor.anchorUnitId) return;
+    this.el.save.disabled = true;
+    this.setSaveStatus('保存中…');
+    try {
+      const response = await requestSaveWordNote(this.docId, this.page, {
+        parseId: this.parseId,
+        word: descriptor.word,
+        resultText,
+        kind: payload.source === 'dictionary' ? 'dictionary' : 'llm',
+        model: payload.source === 'llm' ? payload.model ?? null : null,
+        anchorUnitId: descriptor.anchorUnitId,
+        sourceRanges: descriptor.ranges.map((range) => ({
+          unitId: range.unitId,
+          textStart: range.textStart,
+          textEnd: range.textEnd,
+        })),
+      });
+      const note = response?.note;
+      if (note?.id) {
+        // 产物层据事件就地挂载/定位（跨面板零耦合：DOM CustomEvent）。
+        this.panel.dispatchEvent(
+          new CustomEvent(WORD_NOTE_SAVED_EVENT, {
+            bubbles: true,
+            detail: { note, duplicated: response.duplicated === true },
+          }),
+        );
+      }
+      if (response?.duplicated === true) {
+        this.setSaveStatus('已保存过：已定位原有结果块');
+      } else {
+        this.setSaveStatus('已保存：结果块位于来源原文下方');
+      }
+    } catch (err) {
+      // 保存失败可重试：按钮恢复可用，错误就地展示。
+      this.el.save.disabled = false;
+      this.setSaveStatus(`保存失败：${err?.message ?? '未知错误'}`, { error: true });
+    }
   }
 
   /** 词典词条渲染（沿用查词卡片的信息结构：词条/音标/中英释义/元信息/归因）。 */

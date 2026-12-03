@@ -188,7 +188,7 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 
 | # | 验收标准 | 用例与关键断言 |
 | --- | --- | --- |
-| 1 | 新交互仅作用于右侧解析原文；绿色系深浅区分；词内撇号连字符保留、外围标点排除 | 「悬浮单词浅绿色预览」：hover 计算 `rgb(220, 252, 231)`（浅绿）、拖选预览 `#bbf7d0`、选中 `#86efac` 与 `::selection` 同色；词 span 断言：`reader's`/`well-known`/`don't`/`state-of-the-art` 为单个 token，引号/逗号不属于任何词 span；浮层只覆盖解析原文区域 |
+| 1 | 新交互仅作用于右侧解析原文；绿色系深浅区分；词内撇号连字符保留、外围标点排除 | 「悬浮单词暖砂预览」：hover 计算 `rgb(247, 240, 223)`（#F7F0DF 暖砂，Issue #56 用户确认更新原绿色系约束）、拖选预览与选中 `#EAD7A5`（选中态另以 `#8A6B30` 强调描边）与 `::selection` 同色；词 span 断言：`reader's`/`well-known`/`don't`/`state-of-the-art` 为单个 token，引号/逗号不属于任何词 span；浮层只覆盖解析原文区域 |
 | 2 | 单击整词查词；轻微手抖仍按单击；拖选释放只触发一次整体翻译 | 「单击整词查词典命中」：`cabin` → 浮层词条、选区保留、词典命中零 LLM 调用；「轻微手抖（3px）仍按单击」：mousedown+3px+mouseup → 词典路径（非翻译）；「跨单元拖选」与「正反向跨区域拖选」：真实 mouse down/move/up，每次释放恰好 +1 次上游调用，mock 收到按正文顺序组合的文本（`layout regions`、`preserved Clicking`），反向组合同文本 |
 | 3 | 正反向跨文字单元及区域拖选；跳过结果块及操作控件文字 | 跨单元（r1 两行）与跨区域（r1→r2）拖选事件 detail 断言 `unitIds`/`anchorUnitId`（真实来源单元 + 最后被选单元锚点）；区域译文卡片存在时拖选组合文本只含解析原文（不含卡片/按钮文字）；旧版块列表跨块拖选组合文本逐字断言 |
 | 4 | 选文可正常复制；浮层靠近选区、受视口约束、长结果滚动 | 提交后原生选区 `getSelection()` 覆盖所选词（跨块含浏览器换行）；浮层紧贴释放词下方（±2px）、四周钳制在视口内；4000+ 字长译文 `qp-body` scrollHeight > clientHeight 且 overflow auto |
@@ -201,6 +201,24 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 11 | 回归：区域译文、双向联动、普通复制、Escape 协调 | region-tree.spec 16 例全绿（区域树/联动/缩放/缺失位置/重启恢复/区域翻译/浮层查词/Escape 浮层协调）；linkage.spec 6 例全绿（服务指向不可达翻译端口）；selection-query.spec 内含双向定位与区域译文回归断言 |
 
 补充用例（selection-query.spec 19 例）：词边界 fixture 页（第 3 页）专测撇号/连字符/引号/逗号；旧版块列表（第 2 页）单击查词与跨块拖选；长译文滚动；新选择替换旧结果；解析替换用独立页（第 4 页）避免污染后续用例。全部 218 用例（含既有 184+ 本轮新增/改造）在 Windows 本机 `npx playwright test` 全绿（10.1 分钟，串行单 worker）。mock LLM 证据不作为真实模型质量证据；真实 MiniMax 接入验证沿用 `scripts/verify-real-minimax.mjs`（本轮未重跑，适用 SHA 见 PR）。
+
+### 保存产物：单词释义与暖砂默认配色（Issue #56）
+
+新增文件：`tests/e2e/word-notes.spec.js`（浏览器完整操作，主要证据）、`tests/e2e/word-notes-api.spec.js`（服务级黑盒）、`server/word-notes.js`（存储）、`web/word-notes.js`（产物块组件）；固定词典 fixture + 可控 mock MiniMax（行为脚本/请求计数）+ 固定 mock Docling，不依赖真实外部服务与密钥。
+
+| # | 验收标准 | 用例与关键断言 |
+| --- | --- | --- |
+| 1 | 仅成功结果可保存；保存成功后块位于来源文字单元下方 | 「保存闭环」：查词成功有「保存释义」入口、未保存预览零产物（服务端空集合）；保存后 `.word-note` 紧跟来源单元（nextElementSibling 直证）；查询失败态与选文翻译预览均无保存入口、零新增产物 |
+| 2 | 服务端持久化结果及原文范围、插入锚点，绑定文档与 parseId；重开文档、重启服务后恢复 | 浏览器经书库重开恢复同锚点同内容；API 级 note 字段齐备（documentId/parseId/page/anchorUnitId/sourceRanges/createdAt）、服务重启后 GET 一致（服务端真源） |
+| 3 | 产物 SHA-256 仅由原文与结果内容的确定无歧义编码产生；不含位置/时间/查询类型；解析有效性隔离 | 字面向量：`sha256(JSON.stringify(["cabin","客舱，船舱"]))`；不同锚点/范围/kind/模型与多次保存均 duplicated 同身份；不同结果与不同原文并存（含同文不同答案）；parseId 不一致 409、解析不可用 409 |
+| 4 | 同一保存集合相同 SHA 只有一块；重复保存提示并定位已有块、保持原插入位置 | 浏览器重复保存 → 「已保存过：已定位原有结果块」+ `.is-located` 临时强调（随后消失）+ 块原位不变 + 服务端仍一块；重开后新解释保存为第二块、同锚点按保存顺序排列 |
+| 5 | 不同位置的同原文同结果命中同一产物；来源元数据恢复原有位置 | API：不同锚点与范围保存 duplicated、返回原块首次锚点与范围（不被覆盖） |
+| 6 | 逐块删除不影响原文、其他产物或当前查询缓存；重开后已删块不恢复 | 浏览器删除后其他页产物保留、同词查询缓存命中（请求计数零新增）、重开不恢复；删除后同查询再保存为同身份新块 |
+| 7 | 保存产物纳入成果包导出导入、解析替换和文档删除规则；格式兼容、旧译文保留、错配 parseId 不接纳 | API：导出含 `wordNotes`、导入第二服务恢复同身份与锚点（译文同恢复）；无 `wordNotes` 旧格式包导入成功（译文恢复、产物空）；错配 parseId/非法身份/非法锚点/空白结果/重复条目 400 零写入；覆盖导入整体替换（先清后写、旧 parseId 绑定清除）；解析替换（新 parseId）旧文件真删；文档删除移除 word-notes 目录、同内容重导为空集合 |
+| 8 | 浏览器闭环与保存失败可重试；必要时 HTTP 黑盒补并发写入断言 | 「保存失败可重试」：解析记录删除后保存 409 就地提示、按钮恢复可重试、恢复后重试成功（失败零写入以落盘文件直证）；API 并发：8 路并发保存串行链合并不丢条目（落盘文件合法 JSON）、同内容并发仅一次落盘其余 duplicated |
+| 9 | 更新术语与文档；新契约可支持后续选文译文而不要求提前实现拖选 | GLOSSARY「保存产物」/「整词选择」暖砂配色、architecture（数据模型/API/生命周期/成果包/删除范围/新章节）、README、v1-spec 配色表述同步；保存契约字段（sourceText ≤20k、sourceRanges、anchorUnitId）与查询类型解耦，选文译文复用无需本实现改动 |
+
+补充：暖砂默认配色（悬浮/来源 `#F7F0DF`、选中 `#EAD7A5`、强调 `#8A6B30`）由 word-notes.spec 专例断言（悬浮底色、选中底色、浮层来源标签与保存入口、产物定位轮廓强调色），selection-query.spec 悬浮用例同步更新为暖砂向量；`scripts/build-dictionary.mjs` 目录换入增加 EPERM/EBUSY/EACCES 有限重试（Windows 原子换入瞬态锁，与 `server/fs-utils.js` 同既有模式，修复间歇性 beforeAll 误报）。全部 250 用例 Windows 本机 `npx playwright test` 全绿（约 10.5 分钟，串行单 worker）。mock LLM 证据不作为真实模型质量证据；真实 MiniMax 接入验证沿用 `scripts/verify-real-minimax.mjs`（本轮未重跑）。
 
 ## 真实 Docling 与 MiniMax 接入验证
 

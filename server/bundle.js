@@ -18,6 +18,8 @@
  * 为准（不按 blocks 重算——序列化差异会造成身份漂移，导致译文绑定错位）。
  */
 
+import { validateWordNoteSourceRanges, WORD_NOTE_ID_PART_PATTERN } from './word-notes.js';
+
 export const BUNDLE_KIND = 'readeva.bundle';
 export const BUNDLE_FORMAT_VERSION = 1;
 
@@ -38,9 +40,10 @@ export class BundleError extends Error {
 
 /**
  * 构建成果包（导出）。阅读位置在导出开始时一次性读取；页快照逐页取得
- * （见 snapshotPage 的一致性三步）。
+ * （见 snapshotPage 的一致性三步）。保存产物（Issue #56）随页快照一并导出：
+ * 与译文一样按「页记录 parseId」读取绑定文件，不扫 word-notes/ 目录。
  */
-export async function buildBundle({ library, parseStore, translationStore, docId }) {
+export async function buildBundle({ library, parseStore, translationStore, wordNoteStore, docId }) {
   const doc = library.getDocument(docId);
   if (!doc) {
     throw new BundleError('document not found', { status: 404 });
@@ -48,7 +51,7 @@ export async function buildBundle({ library, parseStore, translationStore, docId
   const progress = await library.getProgress(docId);
   const pages = [];
   for (let page = 1; page <= doc.pageCount; page += 1) {
-    const snapshot = await snapshotPage({ parseStore, translationStore, docId, page });
+    const snapshot = await snapshotPage({ parseStore, translationStore, wordNoteStore, docId, page });
     if (snapshot) pages.push(snapshot);
   }
   return {
@@ -67,14 +70,15 @@ export async function buildBundle({ library, parseStore, translationStore, docId
  * 未被替换；被替换则重取（SNAPSHOT_RETRIES 次），仍不稳定则以最后一次读取为准
  * 并标注 stale（页记录与译文彼此关联一致，快照取自替换过渡期）。
  */
-async function snapshotPage({ parseStore, translationStore, docId, page }) {
+async function snapshotPage({ parseStore, translationStore, wordNoteStore, docId, page }) {
   let last = null;
   for (let attempt = 0; ; attempt += 1) {
     const record = parseStore.getRecord(docId, page);
     if (!record || record.status !== 'succeeded') return null;
-    // 按页记录的 parseId 读绑定译文（一个 parseId 一个译文文件），不扫目录。
+    // 按页记录的 parseId 读绑定译文与保存产物（一个 parseId 一个文件），不扫目录。
     const translations = translationStore.list(docId, record.parseId);
-    last = { page, parseId: record.parseId, parse: record, translations };
+    const wordNotes = wordNoteStore ? wordNoteStore.list(docId, record.parseId) : [];
+    last = { page, parseId: record.parseId, parse: record, translations, wordNotes };
     if (attempt >= SNAPSHOT_RETRIES) break;
     const after = parseStore.getStatus(docId, page);
     if (after?.status === 'succeeded' && after.parseId === record.parseId) {
@@ -210,11 +214,60 @@ export function validateBundle(bundle) {
       seenTranslations.add(item.id);
       return item;
     });
+    // 保存产物（Issue #56）：可选字段——#56 之前导出的成果包无此字段，视为空集合
+    //（旧格式兼容，既有译文与旧成果可用性不受影响）。存在时逐条校验身份与关联信息，
+    // 不接纳错配 parseId。
+    let wordNotes = [];
+    if (entry.wordNotes !== undefined && entry.wordNotes !== null) {
+      if (!Array.isArray(entry.wordNotes)) {
+        throw new BundleError(`${ctx}.wordNotes 必须是数组`);
+      }
+      const seenNotes = new Set();
+      wordNotes = entry.wordNotes.map((item, itemIndex) => {
+        const itemCtx = `${ctx}.wordNotes[${itemIndex}]`;
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          throw new BundleError(`${itemCtx} 必须是对象`);
+        }
+        if (typeof item.id !== 'string' || !SHA256_PATTERN.test(item.id)) {
+          throw new BundleError(`${itemCtx}.id 非法（必须是 64 位十六进制 SHA-256）`);
+        }
+        if (item.parseId !== undefined && item.parseId !== entry.parseId) {
+          throw new BundleError(`${itemCtx}.parseId 与页解析身份不一致`);
+        }
+        for (const field of ['sourceText', 'resultText']) {
+          if (typeof item[field] !== 'string' || !item[field].trim()) {
+            throw new BundleError(`${itemCtx}.${field} 非法`);
+          }
+        }
+        if (item.kind !== 'dictionary' && item.kind !== 'llm') {
+          throw new BundleError(`${itemCtx}.kind 非法`);
+        }
+        if (
+          item.model !== undefined &&
+          item.model !== null &&
+          (typeof item.model !== 'string' || item.model.length > 128)
+        ) {
+          throw new BundleError(`${itemCtx}.model 非法`);
+        }
+        if (typeof item.anchorUnitId !== 'string' || !WORD_NOTE_ID_PART_PATTERN.test(item.anchorUnitId)) {
+          throw new BundleError(`${itemCtx}.anchorUnitId 非法`);
+        }
+        if (validateWordNoteSourceRanges(item.sourceRanges) === null) {
+          throw new BundleError(`${itemCtx}.sourceRanges 非法`);
+        }
+        if (seenNotes.has(item.id)) {
+          throw new BundleError(`${itemCtx} 重复（同一产物身份多条）`);
+        }
+        seenNotes.add(item.id);
+        return item;
+      });
+    }
     return {
       page: entry.page,
       parseId: entry.parseId,
       parse,
       translations,
+      wordNotes,
       stale: entry.stale === true,
     };
   });
@@ -279,7 +332,7 @@ export function inspectBundle({ bundle, doc, parseStore }) {
  * 页写入顺序：解析记录（原子写）→ 译文（同一 parseId 文件的既有串行链）——与
  * 运行时的解析/翻译保存并发安全（链内串行，不丢条目）。
  */
-export async function applyBundleImport({ bundle, doc, parseStore, translationStore, library, mode }) {
+export async function applyBundleImport({ bundle, doc, parseStore, translationStore, wordNoteStore, library, mode }) {
   if (mode !== 'overwrite' && mode !== 'missing') {
     throw new BundleError('导入模式非法（overwrite = 覆盖已有页面，missing = 仅导入缺失页面）');
   }
@@ -290,6 +343,7 @@ export async function applyBundleImport({ bundle, doc, parseStore, translationSt
       : validated.pages.filter((page) => missingPages.includes(page.page));
 
   let translationsWritten = 0;
+  let wordNotesWritten = 0;
   for (const page of targetPages) {
     // 删除联动（Issue #11）：每页写入与文档删除的标记步骤按文档串行
     //（library.withDocLock）；文档在导入中途被删除时中止（404），已写入页
@@ -313,6 +367,8 @@ export async function applyBundleImport({ bundle, doc, parseStore, translationSt
       // ② 绑定译文随页解析整体导入：覆盖语义先清空该 parseId 译文再写入包内译文。
       if (mode === 'overwrite') {
         await translationStore.clear(doc.id, page.parseId);
+        // 保存产物（Issue #56）同样随覆盖导入整体替换：先清空该 parseId 产物再写入。
+        if (wordNoteStore) await wordNoteStore.clear(doc.id, page.parseId);
       }
       for (const entry of page.translations) {
         await translationStore.save(doc.id, page.parseId, {
@@ -323,7 +379,17 @@ export async function applyBundleImport({ bundle, doc, parseStore, translationSt
         });
         translationsWritten += 1;
       }
-      // ③ 被替换的旧解析身份绑定译文清除（先写新记录后清旧译文；失败仅记日志）。
+      // 保存产物写入（Issue #56）：与译文同在文档锁临界区内，以包内携带值为准。
+      for (const entry of page.wordNotes ?? []) {
+        await wordNoteStore.save(doc.id, page.parseId, {
+          ...entry,
+          documentId: doc.id,
+          parseId: page.parseId,
+          page: page.page,
+        });
+        wordNotesWritten += 1;
+      }
+      // ③ 被替换的旧解析身份绑定译文与产物清除（先写新记录后清旧；失败仅记日志）。
       if (previousParseId && previousParseId !== page.parseId) {
         try {
           await translationStore.clear(doc.id, previousParseId);
@@ -331,6 +397,15 @@ export async function applyBundleImport({ bundle, doc, parseStore, translationSt
           console.warn(
             `clear replaced translations failed (doc=${doc.id} page=${page.page} parseId=${previousParseId}): ${err.message}`,
           );
+        }
+        if (wordNoteStore) {
+          try {
+            await wordNoteStore.clear(doc.id, previousParseId);
+          } catch (err) {
+            console.warn(
+              `clear replaced word notes failed (doc=${doc.id} page=${page.page} parseId=${previousParseId}): ${err.message}`,
+            );
+          }
         }
       }
     });
@@ -356,6 +431,7 @@ export async function applyBundleImport({ bundle, doc, parseStore, translationSt
     addedPages: targetPages.map((page) => page.page).filter((p) => !conflictPages.includes(p)),
     skippedPages: mode === 'missing' ? [...conflictPages] : [],
     translationsWritten,
+    wordNotesWritten,
     readingPosition,
   };
 }

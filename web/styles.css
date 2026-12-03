@@ -6,6 +6,11 @@
   --muted: #6b7186;
   --accent: #4353ff;
   --accent-weak: #eceeff;
+  /* 暖砂默认配色（Issue #56，用户确认更新 #54 绿色系约束）：悬浮/来源关联底色、
+     选中底色与强调色；主题能力不在本轮范围。 */
+  --sand-hover: #f7f0df;
+  --sand-selected: #ead7a5;
+  --sand-accent: #8a6b30;
 }
 
 * { box-sizing: border-box; }
@@ -616,21 +621,27 @@ dialog h2 { font-size: 16px; margin: 0 0 14px; }
   color: #c23934;
 }
 
-/* ---------------- 整词选择与查询浮层（Issue #55） ---------------- */
+/* ---------------- 整词选择与查询浮层（Issue #55/#56） ---------------- */
 
 /*
- * 整词 token（.q-word）：绿色系以深浅区分——悬浮浅绿 < 拖选预览 < 选中；
- * 原生选区（::selection）与选中同色，保证选文可正常复制且视觉一致。
+ * 整词 token（.q-word）：暖砂默认配色（Issue #56 用户确认更新 #54 绿色系约束）——
+ * 悬浮/来源关联底色 --sand-hover（#F7F0DF），拖选预览与选中底色 --sand-selected
+ *（#EAD7A5，选中态另以强调色描边区分），强调 --sand-accent（#8A6B30）用于选中
+ * 描边、来源标签与保存入口；原生选区（::selection）与选中同色，保证选文可正常
+ * 复制且视觉一致。
  */
 .q-word { border-radius: 2px; }
 
-#parse-content .q-word:hover { background: #dcfce7; }
+#parse-content .q-word:hover { background: var(--sand-hover); }
 
-.q-word.q-preview { background: #bbf7d0; }
+.q-word.q-preview { background: var(--sand-selected); }
 
-.q-word.q-selected { background: #86efac; }
+.q-word.q-selected {
+  background: var(--sand-selected);
+  box-shadow: 0 0 0 1px var(--sand-accent);
+}
 
-#parse-content ::selection { background: #86efac; }
+#parse-content ::selection { background: var(--sand-selected); }
 
 /* 查询浮层：查词与选文翻译共用，靠近选区（fixed 定位由 JS 钳制在可视区域内），
    长结果在浮层内滚动；结果文字可普通选择复制。 */
@@ -658,8 +669,8 @@ dialog h2 { font-size: 16px; margin: 0 0 14px; }
 .qp-source-tag {
   padding: 1px 8px;
   border-radius: 999px;
-  background: #e7f8ee;
-  color: #16794c;
+  background: var(--sand-hover);
+  color: var(--sand-accent);
   font-size: 12px;
 }
 
@@ -740,6 +751,113 @@ dialog h2 { font-size: 16px; margin: 0 0 14px; }
   font-size: 12px;
   line-height: 1.6;
   word-break: break-word;
+}
+
+/* 显式保存入口（Issue #56）：浮层头部紧凑按钮，不增加结果区高度；
+   仅成功查词结果提供。状态与失败重试提示随按钮呈现。 */
+.qp-header {
+  flex-wrap: wrap;
+}
+
+.qp-header .qp-save {
+  align-self: center;
+  height: 20px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: var(--sand-accent);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.qp-header .qp-save:hover { opacity: 0.92; }
+
+.qp-header .qp-save:disabled { opacity: 0.55; cursor: default; }
+
+.qp-save-status {
+  font-size: 12px;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.qp-save-status.is-error { color: #c23934; }
+
+/* 保存产物块（Issue #56）：位于来源文字单元（或旧版内容块）下方，可逐块删除。 */
+.word-note {
+  margin: 4px 0 4px 14px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--sand-accent);
+  border-radius: 6px;
+  background: var(--sand-hover);
+  font-size: 13px;
+}
+
+.word-note-header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.word-note-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sand-accent);
+  letter-spacing: 0.02em;
+}
+
+.word-note-word {
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.word-note-source-tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--sand-accent);
+  font-size: 11px;
+}
+
+.word-note-engine { font-size: 11px; color: var(--muted); }
+
+.word-note-delete {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.word-note-delete:hover { color: #c23934; background: var(--surface); }
+
+.word-note-delete:disabled { opacity: 0.55; cursor: default; }
+
+.word-note-body { margin-top: 4px; }
+
+.word-note-text {
+  margin: 0;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.word-note-error {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #c23934;
+}
+
+/* 定位已有块（重复保存）：强调色轮廓短暂呈现后自动消失，不移动块。 */
+.word-note.is-located {
+  outline: 2px solid var(--sand-accent);
+  outline-offset: 1px;
 }
 
 /* 词典词条信息样式（查询浮层内渲染；原停靠卡片已由浮层取代）。 */

@@ -18,6 +18,7 @@ import { ParsePanel } from './parse-panel.js';
 import { PageLinkage } from './page-linkage.js';
 import { WordSelection } from './word-selection.js';
 import { SelectionQuery } from './selection-query.js';
+import { WordNotes } from './word-notes.js';
 import { Translator } from './translator.js';
 import { escapeSelector } from './dom-utils.js';
 
@@ -395,6 +396,7 @@ function teardownReader() {
   if (state.parsePanel) state.parsePanel.reset();
   if (state.wordSelection) state.wordSelection.reset();
   if (state.selectionQuery) state.selectionQuery.reset();
+  if (state.wordNotes) state.wordNotes.reset();
   if (state.translator) state.translator.reset();
   // 清除渲染完成标记，避免残留值干扰下次打开时的就绪判定。
   delete $('#viewer').dataset.page;
@@ -531,19 +533,29 @@ document.addEventListener('keydown', (event) => {
 // 右侧解析面板：展示当前页解析状态与结构化内容。
 state.parsePanel = new ParsePanel({ root: $('#parse-panel') });
 
-// 整词选择（Issue #55）：右侧解析原文的绿色整词交互——悬浮预览、单击选中、
+// 整词选择（Issue #55）：右侧解析原文的暖砂整词交互——悬浮预览、单击选中、
 // 拖选预览与释放提交（选区事件由查询浮层消费）。
 state.wordSelection = new WordSelection({ panel: $('#parse-panel'), content: $('#parse-content') });
 state.wordSelection.attach();
 
 // 查询浮层（Issue #55）：查词与选文翻译共用的临时结果浮层——会话缓存、迟到响应
-// 隔离与失败重试；查词与预览均不产生持久阅读产物。
+// 隔离与失败重试；查词与预览均不产生持久阅读产物。成功查词结果可显式保存为持久
+// 产物（Issue #56：仅成功结果可保存，保存失败可重试）。
 state.selectionQuery = new SelectionQuery({
   panel: $('#parse-panel'),
   content: $('#parse-content'),
   popover: $('#query-popover'),
 });
 state.selectionQuery.attach();
+
+// 保存产物（Issue #56）：显式保存的单词释义块，位于来源文字单元下方；重开恢复、
+// 逐块删除、重复保存定位已有块（与解析面板/查询浮层经 DOM CustomEvent 零耦合）。
+state.wordNotes = new WordNotes({
+  panel: $('#parse-panel'),
+  content: $('#parse-content'),
+  blocks: $('#parse-blocks'),
+});
+state.wordNotes.attach();
 
 // 选文与内容块翻译（Issue #8）：内容块/区域翻译入口与已保存译文取回恢复；
 // 请求中/失败状态可见。选文临时查询由查询浮层负责（Issue #55）。
