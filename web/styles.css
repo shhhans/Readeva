@@ -616,69 +616,136 @@ dialog h2 { font-size: 16px; margin: 0 0 14px; }
   color: #c23934;
 }
 
-/* ---------------- 选词查词（Issue #7） ---------------- */
+/* ---------------- 整词选择与查询浮层（Issue #55） ---------------- */
 
-/* 选词工具条：选中文本后浮现在选区上方（fixed 定位，不遮盖面板内容）。 */
-#selection-toolbar {
+/*
+ * 整词 token（.q-word）：绿色系以深浅区分——悬浮浅绿 < 拖选预览 < 选中；
+ * 原生选区（::selection）与选中同色，保证选文可正常复制且视觉一致。
+ */
+.q-word { border-radius: 2px; }
+
+#parse-content .q-word:hover { background: #dcfce7; }
+
+.q-word.q-preview { background: #bbf7d0; }
+
+.q-word.q-selected { background: #86efac; }
+
+#parse-content ::selection { background: #86efac; }
+
+/* 查询浮层：查词与选文翻译共用，靠近选区（fixed 定位由 JS 钳制在可视区域内），
+   长结果在浮层内滚动；结果文字可普通选择复制。 */
+#query-popover {
   position: fixed;
-  z-index: 40;
-  display: flex;
-  gap: 4px;
-  padding: 3px;
+  z-index: 60;
+  width: 380px;
+  padding: 10px 14px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 4px 14px rgba(15, 20, 40, 0.18);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(15, 20, 40, 0.22);
 }
 
-#selection-toolbar[hidden] { display: none; }
+#query-popover[hidden] { display: none; }
 
-#dict-lookup-button {
-  padding: 4px 14px;
-  border: none;
-  background: none;
-  color: var(--accent);
-  font-weight: 600;
-}
-
-/* 词典卡片：停靠在面板底部（不随内容列表滚动），结果与反馈都在这里。 */
-#dict-card {
-  flex: none;
-  max-height: 46%;
-  overflow: auto;
-  border-top: 1px solid var(--border);
-  background: #fafbfe;
-  padding: 10px 16px 8px;
-}
-
-#dict-card[hidden] { display: none; }
-
-.dict-card-header {
+.qp-header {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 8px;
 }
 
-.dict-card-header button {
-  padding: 0 6px;
+.qp-kind { font-size: 13px; font-weight: 600; }
+
+.qp-source-tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #e7f8ee;
+  color: #16794c;
+  font-size: 12px;
+}
+
+.qp-header button {
+  padding: 0 4px;
   font-size: 15px;
   line-height: 1.4;
   color: var(--muted);
 }
 
-.dict-word { font-size: 16px; font-weight: 600; word-break: break-word; }
+.qp-body {
+  margin-top: 6px;
+  max-height: 320px;
+  overflow: auto;
+  user-select: text;
+}
 
-.dict-phonetic { color: var(--muted); }
+.qp-note {
+  margin: 0 0 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #fff8e6;
+  color: #9a6700;
+  font-size: 12px;
+  word-break: break-word;
+}
 
-.dict-body { margin-top: 6px; }
+.qp-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 
-.dict-status {
-  margin: 6px 0 0;
+.qp-status {
+  margin: 0;
   color: var(--muted);
   word-break: break-word;
 }
 
-.dict-section { margin: 8px 0 0; }
+.qp-status.is-error { color: #c23934; }
+
+.qp-result { margin-top: 6px; }
+
+.qp-word-row {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qp-section { margin: 8px 0 0; }
+
+.qp-block-text {
+  display: inline;
+  margin: 0;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.qp-explanation {
+  margin: 0;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.qp-engine-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.qp-source-preview {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+/* 词典词条信息样式（查询浮层内渲染；原停靠卡片已由浮层取代）。 */
+.dict-word { font-size: 16px; font-weight: 600; word-break: break-word; }
+
+.dict-phonetic { color: var(--muted); }
 
 .dict-label {
   display: inline-block;
@@ -689,13 +756,6 @@ dialog h2 { font-size: 16px; margin: 0 0 14px; }
   background: var(--accent-weak);
   color: #3038a8;
   font-size: 12px;
-}
-
-.dict-text {
-  display: inline;
-  margin: 0;
-  line-height: 1.7;
-  word-break: break-word;
 }
 
 .dict-meta {
@@ -720,22 +780,31 @@ dialog h2 { font-size: 16px; margin: 0 0 14px; }
 .dict-facts, .dict-exchange { word-break: break-word; }
 
 .dict-card-footer {
-  margin-top: 10px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--border);
   font-size: 11px;
   color: var(--muted);
 }
 
-/* 真实归因：许可行 + 上游数据来源行（长文本换行展示）。 */
-.dict-card-footer .dict-attribution-main,
-.dict-card-footer .dict-attribution-sources {
+/* 词典词条信息沿用查词卡片样式（浮层内渲染，非停靠卡片）。 */
+#query-popover .dict-word { font-size: 15px; }
+
+#query-popover .dict-meta { margin-top: 8px; }
+
+#query-popover .dict-card-footer {
+  display: block;
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+/* hidden 属性优先：作者 display 规则不得覆盖隐藏态。 */
+#query-popover .dict-card-footer[hidden] { display: none; }
+
+#query-popover .dict-card-footer .dict-attribution-main,
+#query-popover .dict-card-footer .dict-attribution-sources {
   display: block;
 }
 
-.dict-card-footer .dict-attribution-sources {
-  margin-top: 2px;
-}
+#query-popover .dict-card-footer .dict-attribution-sources { margin-top: 2px; }
 
 dialog h2 { font-size: 16px; margin: 0 0 14px; }
 

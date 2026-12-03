@@ -107,13 +107,13 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 2 | 查询结果展示词典提供的释义等可用信息，无词条时明确反馈 | 命中卡片展示释义等全部字段（服务级断言完整字段：phonetic/translation/definition/pos/collins/oxford/tag/bnc/frq/exchange）；「未收录词条」：查询不存在的词 → 卡片明确反馈「词典未收录「document」」；服务级 404 `{error:"entry not found"}`；非法参数（缺 word/仅空白/超长）400 |
 | 3 | 词典数据准备后断网仍可查询，保留所需许可声明 | 「解析服务不可用仍可查词」：关闭 Docling mock 后查词仍命中（查询为服务端纯本地文件操作，不访问网络；构建产物不含网络资源 audio/detail）；许可声明保留在构建产物 manifest（MIT 许可全文 + 数据来源）与结果卡片脚注（ECDICT · MIT License），并由构建脚本用例断言 |
 | 4 | 首版不维护查词历史 | 查词后断言浏览器 localStorage 无任何词典/历史键；服务端无查词存储（无历史文件，仅只读查询） |
-| 5 | 浏览器流程验证选词、离线命中及无词条情况；依赖和数据下载由 Hans 执行，提供命令 | 选词（双击）、命中、未收录、词典未准备（明确提示按 README 准备数据）均为真实浏览器操作；数据准备命令在 README「词典数据准备」与构建脚本用例中固化；「点查词后工具条消失、关闭按钮收起卡片、Escape 隐藏工具条」覆盖工具条显隐 |
+| 5 | 浏览器流程验证选词、离线命中及无词条情况；依赖和数据下载由 Hans 执行，提供命令 | 选词、命中、未收录、词典未准备均为真实浏览器操作；数据准备命令在 README「词典数据准备」与构建脚本用例中固化。**Issue #55 起交互改为整词选择 + 查询浮层**（见 Issue #55 节）：单击整词打开浮层、关闭按钮/Escape 关闭清除；未收录/词典未准备改为自动回退 LLM 并标注来源（浏览器用例配 mock MiniMax） |
 
-补充用例：「构建脚本」（固定 CSV → 键去重/字节序排序/许可声明落盘/索引与词条文件一一对应；缺文件报错）；「词典数据未准备」服务级 503（显式空目录，不依赖真实数据是否已构建）；「离线查询」用独立服务+关闭 mock 证明不依赖解析服务。
+补充用例：「构建脚本」（固定 CSV → 键去重/字节序排序/许可声明落盘/索引与词条文件一一对应；缺文件报错）；「词典数据未准备」服务级 503（显式空目录，不依赖真实数据是否已构建）；「离线查询」用独立服务+关闭 mock 证明不依赖解析服务。`GET /api/dictionary/lookup` 端点保留（服务级用例继续覆盖归一化/归因/未收录语义）；`web/dictionary.js` 组件由 `web/word-selection.js` + `web/selection-query.js` 取代。
 
 ### 选文与内容块翻译（Issue #8）
 
-文件：`tests/e2e/translation-api.spec.js`（服务级）+ `tests/e2e/translation-browser.spec.js`（浏览器级）。按父规格，日常自动化使用**固定 mock MiniMax 翻译响应**（`tests/helpers/mock-minimax.js` 实现 MiniMax 中国站 OpenAI 兼容线协议 `POST /v1/chat/completions` 的 HTTP mock，返回确定性固定译文，可运行时注入失败/延迟并检查调用记录；服务以 `READEVA_MINIMAX_BASE_URL` 指向 mock，密钥用测试值），**不依赖真实外部服务/密钥**；真实接入验证见下节。
+文件：`tests/e2e/translation-api.spec.js`（服务级）+ `tests/e2e/translation-browser.spec.js`（浏览器级）。按父规格，日常自动化使用**固定 mock MiniMax 翻译响应**（`tests/helpers/mock-minimax.js` 实现 MiniMax 中国站 OpenAI 兼容线协议 `POST /v1/chat/completions` 的 HTTP mock，返回确定性固定译文，可运行时注入失败/延迟并检查调用记录；服务以 `READEVA_MINIMAX_BASE_URL` 指向 mock，密钥用测试值），**不依赖真实外部服务/密钥**；真实接入验证见下节。**Issue #55 起选文的主动翻译改为查询浮层临时预览（不落盘）**：浏览器用例中存量选文译文改由服务端 API 预置（POST /translations），覆盖其恢复/复用/删除契约；新建选文查询走 Issue #55 浮层（见下节）。
 
 | # | 验收标准 | 用例与关键断言 |
 | --- | --- | --- |
@@ -181,6 +181,26 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 10 | 沿用浏览器完整流程及既有翻译、成果包和重解析测试先例，验证图文阅读、查询翻译、保存重启、成果包往返、两类批量操作及失败保留 | 浏览器用例（batch-browser.spec 5 例 + region-tree.spec 图片/区域翻译/重启恢复）+ 既有全部回归（184 用例）全绿 |
 | 11 | 服务公开接口补充验证失败页筛选、优先级、进度、成果一致性及延迟结果身份，不断言内部调用顺序 | 服务级全部基于 mock 记录的真实提交顺序与公开接口（retriedPages/batch/progress/转换提交序）；延迟身份：慢翻译在途 + reparse-all 替换 → 409 零写入；批量接口参数校验（404/503/400） |
 | 12 | 使用已有真实 Docling 环境及实际 PDF 代表页验证完整流程，记录结果 | `scripts/verify-real-docling.mjs` 扩展：CUDA 实际使用证据（resolved device）、**全部有效位置图片区域的原页裁剪断言**（块内嵌或服务端生成，缺一即失败）、区域翻译真实 MiniMax 调用（+复用+重启恢复）、代表页子集全部重新解析（批量进度）与仅解析失败页空选择、成果包往返（布局+区域译文+裁剪资源）、浏览器裁剪图展示与截图留档；结果记录见 PR |
+
+### 阅读器选择、跨单元拖选与查询浮层（Issue #55）
+
+新增/扩展文件：`tests/e2e/selection-query.spec.js`（浏览器完整操作，主要证据）、`tests/e2e/selection-query-api.spec.js`（服务级黑盒）、`tests/e2e/dictionary.spec.js`（浏览器流程改查询浮层）、`tests/e2e/translation-browser.spec.js`（存量选文译文改 API 预置）、`tests/e2e/region-tree.spec.js`（Escape 浮层协调、跨单元拖选预览、浮层查词）、`tests/e2e/linkage.spec.js`（服务 env 指向不可达翻译端口，避免内容点击触发真实上游）、`tests/fixtures/docling/word-boundary-page.json`（词边界固定解析：撇号/连字符/引号/逗号）。
+
+| # | 验收标准 | 用例与关键断言 |
+| --- | --- | --- |
+| 1 | 新交互仅作用于右侧解析原文；绿色系深浅区分；词内撇号连字符保留、外围标点排除 | 「悬浮单词浅绿色预览」：hover 计算 `rgb(220, 252, 231)`（浅绿）、拖选预览 `#bbf7d0`、选中 `#86efac` 与 `::selection` 同色；词 span 断言：`reader's`/`well-known`/`don't`/`state-of-the-art` 为单个 token，引号/逗号不属于任何词 span；浮层只覆盖解析原文区域 |
+| 2 | 单击整词查词；轻微手抖仍按单击；拖选释放只触发一次整体翻译 | 「单击整词查词典命中」：`cabin` → 浮层词条、选区保留、词典命中零 LLM 调用；「轻微手抖（3px）仍按单击」：mousedown+3px+mouseup → 词典路径（非翻译）；「跨单元拖选」与「正反向跨区域拖选」：真实 mouse down/move/up，每次释放恰好 +1 次上游调用，mock 收到按正文顺序组合的文本（`layout regions`、`preserved Clicking`），反向组合同文本 |
+| 3 | 正反向跨文字单元及区域拖选；跳过结果块及操作控件文字 | 跨单元（r1 两行）与跨区域（r1→r2）拖选事件 detail 断言 `unitIds`/`anchorUnitId`（真实来源单元 + 最后被选单元锚点）；区域译文卡片存在时拖选组合文本只含解析原文（不含卡片/按钮文字）；旧版块列表跨块拖选组合文本逐字断言 |
+| 4 | 选文可正常复制；浮层靠近选区、受视口约束、长结果滚动 | 提交后原生选区 `getSelection()` 覆盖所选词（跨块含浏览器换行）；浮层紧贴释放词下方（±2px）、四周钳制在视口内；4000+ 字长译文 `qp-body` scrollHeight > clientHeight 且 overflow auto |
+| 5 | 进入浮层保持选区，结果文字普通选择复制；空白/Esc 关闭清除 | 浮层头部按下选区不变；结果文字拖选产生新选区且 `.q-selected` 高亮保留；Esc/空白点击 → 浮层隐藏 + 选中高亮清零 + 选区 collapsed |
+| 6 | 词典无词/故障两条 LLM 回退，来源标记；沿用当前配置与中文 | 「词典未收录」：`organizes` → 注明「词典未收录」+ AI 标签 + 解释 + 引擎；mock 收到 `Word: <词>` 与所在句子上下文；「词典故障」（独立服务空词典目录）→ `dictionaryError` 报告 + 同时返回 LLM 解释；服务级覆盖无上下文回退、LLM 失败 502、未配置 503 |
+| 7 | 缓存仅本次打开有效，区分类型/原文/上下文/解析/配置；失败不作成功缓存；请求计数验证 | 同词重复单击 +0 调用；同词不同句子（r1/r2 的 `text`）各 +1 且 mock 收到不同句子；翻译同文本反向拖选 +0；重试成功后重查 +0、换词 +1；重开文档（经书库完整重建）后同词 +1（缓存随打开周期结束）；失败不缓存由重试后计数验证 |
+| 8 | 晚响应隔离：关闭/切页/切文档/解析替换后旧响应不得重开或污染 | mock 延迟 700ms：Esc 关闭后晚响应不重开；跳页后浮层关闭且晚响应不污染新页；重开文档后浮层关闭；重新解析（mock 返回不同文档 → 新 parseId）后浮层关闭且晚响应不重开 |
+| 9 | 临时查询不持久化；既有区域译文与已保存成果契约不变 | 全部查询后服务端 translations 仅剩预置区域译文一条；localStorage 无任何词典/查询键；区域译文按钮照常落盘并重开恢复（「已有译文」）；旧版存量选文译文经 API 预置后恢复/复用/删除契约由 translation-browser.spec 覆盖 |
+| 10 | 服务 HTTP 黑盒：临时查询端点契约 | `selection-query-api.spec.js` 12 例：词典命中零 LLM、未收录回退（含上下文断言）、词典故障 `dictionaryError`、LLM 失败 502/未配置 503、参数校验 400/409/404；预览翻译 200 不落盘（GET 前后一致）、重复预览不服务端缓存、校验与失败语义 |
+| 11 | 回归：区域译文、双向联动、普通复制、Escape 协调 | region-tree.spec 16 例全绿（区域树/联动/缩放/缺失位置/重启恢复/区域翻译/浮层查词/Escape 浮层协调）；linkage.spec 6 例全绿（服务指向不可达翻译端口）；selection-query.spec 内含双向定位与区域译文回归断言 |
+
+补充用例（selection-query.spec 19 例）：词边界 fixture 页（第 3 页）专测撇号/连字符/引号/逗号；旧版块列表（第 2 页）单击查词与跨块拖选；长译文滚动；新选择替换旧结果；解析替换用独立页（第 4 页）避免污染后续用例。全部 218 用例（含既有 184+ 本轮新增/改造）在 Windows 本机 `npx playwright test` 全绿（10.1 分钟，串行单 worker）。mock LLM 证据不作为真实模型质量证据；真实 MiniMax 接入验证沿用 `scripts/verify-real-minimax.mjs`（本轮未重跑，适用 SHA 见 PR）。
 
 ## 真实 Docling 与 MiniMax 接入验证
 

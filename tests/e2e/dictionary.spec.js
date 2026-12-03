@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { startService, stopService } from '../helpers/service.js';
 import { startMockDocling } from '../helpers/mock-docling.js';
+import { startMockMinimax } from '../helpers/mock-minimax.js';
 import { buildDictionary } from '../../scripts/build-dictionary.mjs';
 
 const FIXTURE_CSV = path.resolve('tests/fixtures/dict/ecdict-fixture.csv');
@@ -27,6 +28,7 @@ test.describe.configure({ mode: 'serial' });
 
 let service;
 let mock;
+let minimax;
 let docId;
 let dictDir;
 
@@ -209,9 +211,18 @@ test.beforeAll(async () => {
     outDir: dictDir,
     minEntries: FIXTURE_MIN_ENTRIES,
   });
+  // Issue #55 起：词典未收录/故障自动回退 LLM 解释（浏览器流程需要可控 mock MiniMax）。
+  minimax = await startMockMinimax({
+    translate: (text) => (text.startsWith('Word:') ? '【释】LLM explanation' : `【译】${text}`),
+  });
   mock = await startMockDocling({});
   service = await startService({
-    env: { READEVA_DOCLING_URL: mock.base, READEVA_ECDICT_DIR: dictDir },
+    env: {
+      READEVA_DOCLING_URL: mock.base,
+      READEVA_ECDICT_DIR: dictDir,
+      READEVA_MINIMAX_BASE_URL: `${minimax.base}/v1`,
+      MINIMAX_API_KEY: 'test-key',
+    },
   });
   const res = await fetch(`${service.base}/api/documents/import`, {
     method: 'POST',
@@ -225,6 +236,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   await stopService(service);
   if (mock) await mock.close();
+  if (minimax) await minimax.close();
 });
 
 /* ---------------- 词条查询 API（服务级） ---------------- */
@@ -335,85 +347,61 @@ test.describe('ECDICT 词条查询 API', () => {
     }
   });
 });
+/* ---------------- 浏览器流程（单击整词 → 查询浮层，Issue #55 交互） ---------------- */
 
-/* ---------------- 浏览器流程（选词 → 查词 → 卡片） ---------------- */
-
-async function dblclickPanelWord(page, word) {
-  const point = await page.evaluate((target) => {
-    const root = document.querySelector('#parse-content');
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const index = node.textContent.indexOf(target);
-      if (index >= 0) {
-        const range = document.createRange();
-        range.setStart(node, index);
-        range.setEnd(node, index + target.length);
-        const rect = range.getBoundingClientRect();
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-      }
-    }
-    return null;
-  }, word);
+/** 单击面板中的目标词（整词选择交互：单击选中并打开查询浮层）。 */
+async function clickPanelWord(page, word, occurrence = 0) {
+  const point = await page.evaluate(
+    ({ target, occurrence }) => {
+      const words = [...document.querySelectorAll('#parse-content .q-word')].filter(
+        (node) => node.textContent === target,
+      );
+      const el = words[occurrence];
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    },
+    { target: word, occurrence },
+  );
   expect(point, `面板中找不到目标词: ${word}`).not.toBeNull();
-  await page.mouse.dblclick(point.x, point.y);
+  await page.mouse.click(point.x, point.y);
 }
 
-/**
- * 选中面板里包含指定文本的整个元素（用于超长选文场景：
- * 模拟用户拖选一整段，而不是双击一个词）。
- */
-async function selectPanelText(page, needle) {
-  const selected = await page.evaluate((target) => {
-    const root = document.querySelector('#parse-content');
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!node.textContent.includes(target)) continue;
-      const range = document.createRange();
-      range.selectNodeContents(node.parentElement);
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      document.dispatchEvent(new PointerEvent('pointerup'));
-      return true;
-    }
-    return false;
-  }, needle);
-  expect(selected, `面板中找不到目标文本: ${needle}`).toBe(true);
-  await expect(page.locator('#selection-toolbar')).toBeVisible();
-}
-
-test.describe('选词查词浏览器流程', () => {
+test.describe('选词查词浏览器流程（查询浮层）', () => {
   async function openReader(page) {
     await page.goto(`${service.base}/#/read/${docId}`);
     await expect(page.locator('#parse-content .parse-block').first()).toBeVisible({ timeout: 15000 });
-    await expect(page.locator('#selection-toolbar')).toBeHidden();
+    await expect(page.locator('#query-popover')).toBeHidden();
   }
 
-  test('双击选词 → 查词 → 卡片展示释义、音标、标签与元信息', async ({ page }) => {
+  test('单击整词 → 查询浮层展示释义、音标、标签与元信息（选区保留）', async ({ page }) => {
     await openReader(page);
-    await dblclickPanelWord(page, 'identity');
-    await expect(page.locator('#selection-toolbar')).toBeVisible();
-    await page.locator('#dict-lookup-button').click();
+    await clickPanelWord(page, 'identity');
 
-    await expect(page.locator('#dict-card')).toBeVisible();
-    await expect(page.locator('#dict-word')).toHaveText('identity');
-    await expect(page.locator('#dict-phonetic')).toHaveText("aɪ'dentəti");
-    await expect(page.locator('#dict-translation-text')).toContainText('身份');
-    await expect(page.locator('#dict-definition-text')).toContainText('who or what a person or thing is');
-    await expect(page.locator('#dict-meta .dict-tag')).toHaveText(['高考', '六级', '考研', '雅思']);
-    await expect(page.locator('#dict-meta .dict-facts')).toContainText('柯林斯 ★★');
-    await expect(page.locator('#dict-meta .dict-facts')).toContainText('牛津核心');
-    await expect(page.locator('.dict-card-footer')).toContainText('ECDICT');
-    await expect(page.locator('#dict-status')).toBeHidden();
+    await expect(page.locator('#query-popover')).toBeVisible();
+    await expect(page.locator('#qp-kind')).toHaveText('查词');
+    await expect(page.locator('#qp-source')).toHaveText('词典');
+    await expect(page.locator('#qp-result .dict-word')).toHaveText('identity');
+    await expect(page.locator('#qp-result .dict-phonetic')).toHaveText("aɪ'dentəti");
+    await expect(page.locator('#qp-result .dict-text').first()).toContainText('身份');
+    await expect(page.locator('#qp-result .dict-text').nth(1)).toContainText(
+      'who or what a person or thing is',
+    );
+    await expect(page.locator('#qp-result .dict-tag')).toHaveText(['高考', '六级', '考研', '雅思']);
+    await expect(page.locator('#qp-result .dict-facts')).toContainText('柯林斯 ★★');
+    await expect(page.locator('#qp-result .dict-facts')).toContainText('牛津核心');
+    // 选中高亮 + 原生选区（选文可正常复制）。
+    await expect(page.locator('.q-word.q-selected')).toHaveCount(1);
+    expect(await page.evaluate(() => window.getSelection().toString())).toBe('identity');
+    await expect(page.locator('#qp-status')).toBeHidden();
   });
 
-  test('页脚展示真实归因（MIT 许可 + 上游数据来源）', async ({ page }) => {
+  test('浮层页脚展示真实归因（MIT 许可 + 上游数据来源）', async ({ page }) => {
     await openReader(page);
-    await dblclickPanelWord(page, 'identity');
-    await page.locator('#dict-lookup-button').click();
-    await expect(page.locator('#dict-card')).toBeVisible();
+    await clickPanelWord(page, 'identity');
+    await expect(page.locator('#query-popover')).toBeVisible();
 
-    const footer = page.locator('#dict-attribution');
+    const footer = page.locator('#qp-footer');
     await expect(footer).toContainText('MIT License');
     await expect(footer).toContainText('ECDICT');
     await expect(footer).toContainText('离线查询');
@@ -422,53 +410,61 @@ test.describe('选词查词浏览器流程', () => {
     await expect(footer).toContainText('EDictAZ');
     await expect(footer).toContainText('cdict-1.0-1');
     await expect(footer).toContainText('BNC');
-    // 不再是旧的静态文案。
     await expect(footer).not.toHaveText('释义来自本地 ECDICT 词典（MIT License）· 离线查询');
   });
 
-  test('点查词后工具条消失；关闭按钮收起卡片，Escape 隐藏工具条', async ({ page }) => {
+  test('关闭按钮收起浮层并清除选中；Escape 同样关闭清除', async ({ page }) => {
     await openReader(page);
-    await dblclickPanelWord(page, 'identity');
-    await page.locator('#dict-lookup-button').click();
-    await expect(page.locator('#dict-card')).toBeVisible();
-    await expect(page.locator('#selection-toolbar')).toBeHidden();
-    await page.locator('#dict-close').click();
-    await expect(page.locator('#dict-card')).toBeHidden();
+    await clickPanelWord(page, 'identity');
+    await expect(page.locator('#query-popover')).toBeVisible();
+    await page.locator('#qp-close').click();
+    await expect(page.locator('#query-popover')).toBeHidden();
+    await expect(page.locator('.q-word.q-selected')).toHaveCount(0);
 
-    await dblclickPanelWord(page, 'provenance');
-    await expect(page.locator('#selection-toolbar')).toBeVisible();
+    // 再次单击同块的另一处词典命中词（b1 中第二个 'identity'）。
+    await clickPanelWord(page, 'identity', 1);
+    await expect(page.locator('#query-popover')).toBeVisible();
+    await expect(page.locator('.q-word.q-selected')).toHaveCount(1);
     await page.keyboard.press('Escape');
-    await expect(page.locator('#selection-toolbar')).toBeHidden();
+    await expect(page.locator('#query-popover')).toBeHidden();
+    await expect(page.locator('.q-word.q-selected')).toHaveCount(0);
+    expect(await page.evaluate(() => window.getSelection().isCollapsed)).toBe(true);
   });
 
-  test('未收录词条：卡片明确反馈（无词条情况）', async ({ page }) => {
+  test('未收录词条：自动回退 LLM 句子上下文解释并标注来源', async ({ page }) => {
     await openReader(page);
-    await dblclickPanelWord(page, 'document');
-    await page.locator('#dict-lookup-button').click();
-    await expect(page.locator('#dict-card')).toBeVisible();
-    await expect(page.locator('#dict-word')).toHaveText('document');
-    await expect(page.locator('#dict-status')).toContainText('词典未收录「document」');
-    // 首版不维护查词历史：查询不写入任何本地存储。
+    const callsBefore = minimax.chatCalls();
+    await clickPanelWord(page, 'document');
+    await expect(page.locator('#query-popover')).toBeVisible();
+    await expect(page.locator('#qp-source')).toHaveText('AI');
+    await expect(page.locator('#qp-note')).toContainText('词典未收录「document」');
+    await expect(page.locator('.qp-explanation')).toContainText('【释】');
+    await expect(page.locator('.qp-engine-row .translation-engine')).toHaveText('MiniMax-M3.1-Flash');
+    expect(minimax.chatCalls()).toBe(callsBefore + 1);
+    // LLM 输入带所在句子上下文（块级原文）。
+    expect(minimax.requests.at(-1).text).toContain('Word: document');
+    expect(minimax.requests.at(-1).text).toContain(
+      'The reading position of this document is stored per content identity',
+    );
+    // 首版不维护查词历史：查询不写入任何本地存储（缓存仅内存会话）。
     const keys = await page.evaluate(() => Object.keys(window.localStorage));
     expect(keys.filter((key) => /dict|lookup|history|word/i.test(key))).toEqual([]);
   });
 
-  test('超长选文：按「未收录」反馈（不再报非法参数）', async ({ page }) => {
-    await openReader(page);
-    await selectPanelText(page, 'The reading position of this document');
-    await page.locator('#dict-lookup-button').click();
-    await expect(page.locator('#dict-card')).toBeVisible();
-    await expect(page.locator('#dict-status')).toContainText('词典未收录');
-    // 卡片里只展示前 40 字符（完整选文仍在服务端按未收录处理）。
-    await expect(page.locator('#dict-word')).toContainText('The reading position of this documen');
-  });
-
-  test('词典数据未准备：明确提示准备步骤', async ({ page }) => {
-    // 独立服务：显式指向空目录（不依赖真实数据是否已构建）；配 mock Docling 供面板渲染。
+  test('词典数据未准备：明确报告词典故障并回退 LLM', async ({ page }) => {
+    // 独立服务：显式指向空目录（不依赖真实数据是否已构建）；配 mock Docling 与 mock MiniMax。
     const emptyDict = fs.mkdtempSync(path.join(os.tmpdir(), 'readeva-dict-empty-'));
     const mock2 = await startMockDocling({});
+    const minimax2 = await startMockMinimax({
+      translate: (text) => (text.startsWith('Word:') ? '【释】LLM explanation' : `【译】${text}`),
+    });
     const service2 = await startService({
-      env: { READEVA_DOCLING_URL: mock2.base, READEVA_ECDICT_DIR: emptyDict },
+      env: {
+        READEVA_DOCLING_URL: mock2.base,
+        READEVA_ECDICT_DIR: emptyDict,
+        READEVA_MINIMAX_BASE_URL: `${minimax2.base}/v1`,
+        MINIMAX_API_KEY: 'test-key',
+      },
     });
     try {
       const res = await fetch(`${service2.base}/api/documents/import`, {
@@ -479,18 +475,20 @@ test.describe('选词查词浏览器流程', () => {
       const docId2 = (await res.json()).document.id;
       await page.goto(`${service2.base}/#/read/${docId2}`);
       await expect(page.locator('#parse-content .parse-block').first()).toBeVisible({ timeout: 15000 });
-      await dblclickPanelWord(page, 'identity');
-      await page.locator('#dict-lookup-button').click();
-      await expect(page.locator('#dict-card')).toBeVisible();
-      await expect(page.locator('#dict-status')).toContainText('离线词典数据未准备');
-      await expect(page.locator('#dict-status')).toContainText('README');
-      // 无归因信息（词典未准备）：页脚降级为静态文案。
-      await expect(page.locator('#dict-attribution')).toHaveText(
-        '释义来自本地 ECDICT 词典（MIT License）· 离线查询',
-      );
+      await clickPanelWord(page, 'identity');
+      await expect(page.locator('#query-popover')).toBeVisible();
+      await expect(page.locator('#qp-source')).toHaveText('AI');
+      // 词典故障明确报告，同时给出 LLM 解释。
+      await expect(page.locator('#qp-note')).toContainText('词典查询失败');
+      await expect(page.locator('#qp-note')).toContainText('dictionary data not prepared');
+      await expect(page.locator('.qp-explanation')).toContainText('【释】');
+      expect(minimax2.chatCalls()).toBe(1);
+      // 无归因信息（词典故障）：页脚降级为静态文案（hidden 属性不被 CSS 覆盖）。
+      await expect(page.locator('#qp-footer')).toBeHidden();
     } finally {
       await stopService(service2);
       await mock2.close();
+      await minimax2.close();
     }
   });
 });

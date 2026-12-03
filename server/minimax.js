@@ -47,6 +47,20 @@ function systemPrompt(targetName) {
 }
 
 /**
+ * 整词解释提示词（Issue #55）：词典未收录/故障时回退 LLM，结合所在句子
+ * 解释该词在上下文中的含义（中文目标语言沿用当前产品行为）。
+ */
+function wordExplanationPrompt(targetName) {
+  return [
+    'You are a reading assistant helping a reader understand a word from a PDF document.',
+    'Explain what the given word means as used in the provided sentence context.',
+    `Reply in ${targetName} with a concise explanation of the word's meaning in this context; mention the part of speech if helpful.`,
+    'If no sentence context is provided, explain the word generally.',
+    'Reply with the explanation only — no meta commentary and no surrounding quotes.',
+  ].join(' ');
+}
+
+/**
  * M 系列模型可能在 message.content 中内嵌 <think>…</think> 思考段（非流式输出）；
  * 翻译只取思考后的正文。没有思考段时原样返回。
  */
@@ -117,6 +131,38 @@ export class MiniMaxTranslator {
     if (!text || !String(text).trim()) {
       throw new MinimaxServiceError('nothing to translate');
     }
+    return this.#chat({
+      systemContent: systemPrompt(targetLanguagePromptName(targetLanguage)),
+      userContent: String(text),
+    });
+  }
+
+  /**
+   * 解释一个词在句子上下文中的含义（Issue #55 词典未收录/故障回退）。
+   * sentence 可缺省：无上下文时按词的一般含义解释。返回 { text, model }；
+   * 失败抛 MinimaxServiceError（与 translate 同样的错误语义）。
+   */
+  async explainWord({ word, sentence = '', targetLanguage = 'zh' }) {
+    if (!this.apiKey) {
+      throw new MinimaxServiceError('minimax api key is not configured');
+    }
+    const trimmedWord = String(word ?? '').trim();
+    if (!trimmedWord) {
+      throw new MinimaxServiceError('no word to explain');
+    }
+    const context = String(sentence ?? '').trim();
+    const userContent = context ? `Word: ${trimmedWord}\nSentence: ${context}` : `Word: ${trimmedWord}`;
+    return this.#chat({
+      systemContent: wordExplanationPrompt(targetLanguagePromptName(targetLanguage)),
+      userContent,
+    });
+  }
+
+  /**
+   * Chat Completions 共用出站请求：单段用户消息 → 思考后正文。
+   * 密钥只出现在服务端出站请求头；绝不进入日志/错误信息/响应。
+   */
+  async #chat({ systemContent, userContent }) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     let response;
@@ -125,14 +171,13 @@ export class MiniMaxTranslator {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          // 密钥只出现在服务端出站请求头；绝不进入日志/错误信息/响应。
           authorization: `Bearer ${this.apiKey}`,
         },
         body: JSON.stringify({
           model: this.model,
           messages: [
-            { role: 'system', content: systemPrompt(targetLanguagePromptName(targetLanguage)) },
-            { role: 'user', content: String(text) },
+            { role: 'system', content: systemContent },
+            { role: 'user', content: userContent },
           ],
           stream: false,
         }),
@@ -141,7 +186,7 @@ export class MiniMaxTranslator {
     } catch (err) {
       throw new MinimaxServiceError(
         err?.name === 'AbortError'
-          ? `minimax translate timed out after ${this.timeoutMs}ms`
+          ? `minimax request timed out after ${this.timeoutMs}ms`
           : `minimax service unreachable: ${err.message}`,
       );
     } finally {
@@ -151,7 +196,7 @@ export class MiniMaxTranslator {
       const bodyText = await response.text().catch(() => '');
       const detail = sanitizeUpstreamError(bodyText, this.apiKey);
       throw new MinimaxServiceError(
-        `minimax translate failed: HTTP ${response.status}${detail ? ` ${detail}` : ''}`,
+        `minimax request failed: HTTP ${response.status}${detail ? ` ${detail}` : ''}`,
         { status: response.status },
       );
     }
@@ -164,14 +209,14 @@ export class MiniMaxTranslator {
     const baseResp = payload?.base_resp;
     if (baseResp && Number(baseResp.status_code) !== 0) {
       throw new MinimaxServiceError(
-        `minimax translate failed: ${baseResp.status_code} ${baseResp.status_msg ?? ''}`.trim(),
+        `minimax request failed: ${baseResp.status_code} ${baseResp.status_msg ?? ''}`.trim(),
       );
     }
     const content = payload?.choices?.[0]?.message?.content;
-    const translated = stripThinking(content);
-    if (!translated) {
-      throw new MinimaxServiceError('minimax response missing translation content');
+    const text = stripThinking(content);
+    if (!text) {
+      throw new MinimaxServiceError('minimax response missing content');
     }
-    return { text: translated, model: this.model };
+    return { text, model: this.model };
   }
 }

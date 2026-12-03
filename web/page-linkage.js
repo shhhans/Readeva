@@ -138,14 +138,14 @@ export class PageLinkage {
       if (target?.closest?.('.page-region-box, .page-text-box, .page-block-box')) return;
       if (this.activeEntry) this.setActive(null);
     };
-    // Escape 清除选中态：模态对话框或选词/翻译工具条打开时由既有弹层/工具条
-    // 消费 Escape，不清除选中态（不误清、不冲突）。用 capture 阶段监听，先于
-    // 工具条的冒泡监听执行，读到的是按键前的工具条状态（工具条监听器随后才隐藏它）。
+    // Escape 清除选中态：模态对话框或查询浮层打开时由既有弹层消费 Escape，
+    // 不清除选中态（不误清、不冲突）。用 capture 阶段监听，先于浮层的冒泡监听
+    // 执行，读到的是按键前的浮层状态（浮层监听器随后才关闭自己）。
     this.onKeyDown = (event) => {
       if (event.key !== 'Escape') return;
       if (document.querySelector('dialog[open]')) return;
-      const toolbar = document.querySelector('#selection-toolbar');
-      if (toolbar && !toolbar.hidden) return;
+      const popover = document.querySelector('#query-popover');
+      if (popover && !popover.hidden) return;
       if (this.activeEntry) this.setActive(null);
     };
   }

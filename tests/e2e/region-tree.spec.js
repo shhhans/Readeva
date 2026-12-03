@@ -75,25 +75,20 @@ test.afterAll(async () => {
   fs.rmSync(dictDir, { recursive: true, force: true });
 });
 
-/** 在面板中双击目标词（定位词的矩形中心后双击，与词典用例同法）。 */
-async function dblclickPanelWord(page, word) {
+/** 在面板中单击目标词（Issue #55 整词选择：单击选中并打开查询浮层）。 */
+async function clickPanelWord(page, word) {
   const point = await page.evaluate((target) => {
-    const root = document.querySelector('#parse-content');
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const index = node.textContent.indexOf(target);
-      if (index >= 0) {
-        const range = document.createRange();
-        range.setStart(node, index);
-        range.setEnd(node, index + target.length);
-        const rect = range.getBoundingClientRect();
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-      }
-    }
-    return null;
+    const el = [...document.querySelectorAll('#parse-content .q-word')].find(
+      (node) => node.textContent === target,
+    );
+    if (!el) return null;
+    // 词可能位于内容列表折叠层/折叠区下方：先滚动进入视口再取坐标（真实点击可达）。
+    el.scrollIntoViewIfNeeded();
+    const rect = el.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
   }, word);
   expect(point, `面板中找不到目标词: ${word}`).not.toBeNull();
-  await page.mouse.dblclick(point.x, point.y);
+  await page.mouse.click(point.x, point.y);
 }
 
 async function openReader(page) {
@@ -535,7 +530,7 @@ test('选中态持久保留：鼠标移开不消失；点击原页空白或 Esca
   await expect(page.locator('#parse-content .active')).toHaveCount(0);
 });
 
-test('Escape 与既有弹层/选词工具条不冲突：弹层打开时不清除选中态', async ({ page }) => {
+test('Escape 与查询浮层/模态对话框不冲突：弹层打开时不清除联动选中态', async ({ page }) => {
   await openReader(page);
 
   const line1Id = await unitIdByText(page, 'r2', 'Clicking a text unit');
@@ -543,21 +538,14 @@ test('Escape 与既有弹层/选词工具条不冲突：弹层打开时不清除
   await line1Box.click();
   await expect(line1Box).toHaveClass(/active/);
 
-  // 选词工具条打开（右侧选中文本后浮现）：Escape 先由工具条消费（关闭工具条），
-  // 选中态不被误清；工具条关闭后再次按 Escape 才清除选中态。
-  await page.evaluate(() => {
-    const unit = document.querySelector('.parse-region[data-region-id="r1"] .parse-text-unit .unit-text');
-    const range = document.createRange();
-    range.setStart(unit.firstChild, 0);
-    range.setEnd(unit.firstChild, 8);
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-    document.dispatchEvent(new PointerEvent('pointerup'));
-  });
-  await expect(page.locator('#selection-toolbar')).toBeVisible();
+  // 查询浮层打开（单击解析原文整词）：Escape 先由浮层消费（关闭浮层并清除
+  // 整词选区），联动选中态不被误清；浮层关闭后再次按 Escape 才清除选中态。
+  // （点击的词与被联动选中的对象在同一文字单元，单击的联动定位不改变选中对象。）
+  await clickPanelWord(page, 'Clicking');
+  await expect(page.locator('#query-popover')).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(page.locator('#selection-toolbar')).toBeHidden();
+  await expect(page.locator('#query-popover')).toBeHidden();
+  await expect(page.locator('.q-word.q-selected')).toHaveCount(0);
   await expect(line1Box).toHaveClass(/active/);
   await page.keyboard.press('Escape');
   await expect(line1Box).not.toHaveClass(/active/);
@@ -747,19 +735,23 @@ test('图片区域：原页裁剪图与可展开的图中文字（查词/双向�
   await expect(captionBox).toHaveCount(1);
 
   // 展开后图中文字可见；点击图中文字单元 → 原页对应文字框选中（双向定位）。
+  // （点击中心可能落在某个词上并打开查询浮层；双向定位断言后先关闭浮层，
+  //   保证后续查词步骤不被浮层遮挡、断言确定性。）
   await section.locator('.layer-toggle').click();
   await expect(section).toHaveAttribute('data-collapsed', 'false');
   await expect(section.locator('.parse-text-unit').first()).toBeVisible();
   await section.locator('.parse-text-unit').first().click();
   await expect(captionBox).toHaveClass(/active/);
   await expect(section.locator('.parse-text-unit').first()).toHaveClass(/active/);
+  await expect(page.locator('#query-popover')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#query-popover')).toBeHidden();
 
-  // 查词：双击图中文字（词在 ECDICT 固定词典中）→ 工具条 → 命中卡片。
-  await dblclickPanelWord(page, 'pressure');
-  await expect(page.locator('#selection-toolbar')).toBeVisible();
-  await page.locator('#dict-lookup-button').click();
-  await expect(page.locator('#dict-card')).toBeVisible();
-  await expect(page.locator('#dict-word')).toHaveText('pressure');
+  // 查词：单击图中文字（词在 ECDICT 固定词典中）→ 查询浮层命中（既有能力保留）。
+  await clickPanelWord(page, 'pressure');
+  await expect(page.locator('#query-popover')).toBeVisible();
+  await expect(page.locator('#qp-source')).toHaveText('词典');
+  await expect(page.locator('#query-popover .dict-word')).toHaveText('pressure');
 
   // 原页图注覆盖框点击（图中文字已折叠回）→ 自动展开该层并定位（先展开再滚动）。
   await section.locator('.layer-toggle').click();
@@ -854,39 +846,37 @@ test('区域翻译：整个区域翻译，译文位于全部原文之后，复�
   await expect(page.locator('.block-translation')).toHaveCount(1);
   await expect(card.locator('.translation-reused')).toBeVisible();
 
-  // 选文翻译：跨行选中两个文字单元中的文字 → 工具条「翻译」（既有能力保留）。
-  const selected = await page.evaluate(() => {
+  // 跨单元选文的临时预览（Issue #55）：拖选释放 → 查询浮层整体翻译，不插入结果块。
+  const dragFrom = await page.evaluate(() => {
+    const unit = document.querySelector('.parse-region[data-region-id="r1"] .parse-text-unit .q-word');
+    if (!unit) return null;
+    const rect = unit.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, word: unit.textContent };
+  });
+  const dragTo = await page.evaluate(() => {
     const units = [...document.querySelectorAll('.parse-region[data-region-id="r1"] .parse-text-unit')];
-    const start = units[0].querySelector('.unit-text');
-    const end = units[1].querySelector('.unit-text');
-    if (!start || !end) return false;
-    const range = document.createRange();
-    range.setStart(start.firstChild, 0);
-    range.setEnd(end.firstChild, Math.min(20, end.firstChild.textContent.length));
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-    document.dispatchEvent(new PointerEvent('pointerup'));
-    return Boolean(selection.toString().trim());
+    const words = [...(units[1]?.querySelectorAll('.q-word') ?? [])];
+    const unit = words[0];
+    if (!unit) return null;
+    const rect = unit.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, word: unit.textContent };
   });
-  expect(selected).toBe(true);
-  await expect(page.locator('#selection-toolbar')).toBeVisible();
-  await page.locator('#translate-selection-button').click();
-  const selectionCard = page.locator('.block-translation', { hasText: '选文' }).first();
-  await expect(selectionCard).toBeVisible({ timeout: 15000 });
-  // 选文译文排在区域译文之后（同一区域的卡片按来源顺序排列：区域在前）。
-  const order = await page.evaluate(() => {
-    const cards = [...document.querySelectorAll('.block-translation')];
-    return cards.map((el) => el.dataset.sourceKind);
-  });
-  expect(order).toEqual(['region', 'selection']);
+  expect(dragFrom).not.toBeNull();
+  expect(dragTo).not.toBeNull();
+  await page.mouse.move(dragFrom.x, dragFrom.y);
+  await page.mouse.down();
+  await page.mouse.move(dragTo.x, dragTo.y, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator('#query-popover')).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('#qp-source')).toHaveText('选文');
+  // 临时查询不插入保存结果块：卡片仍只有区域译文一张。
+  await expect(page.locator('.block-translation')).toHaveCount(1);
 
-  // 查词：双击 furniture 页脚中的词条（展开后可查询）→ ECDICT 命中卡片（既有能力保留）。
+  // 查词：单击 furniture 页脚中的词条（展开后可查询）→ ECDICT 命中（既有能力保留）。
   await page.locator('.parse-furniture .layer-toggle').click();
-  await dblclickPanelWord(page, 'identity');
-  await expect(page.locator('#selection-toolbar')).toBeVisible();
-  await page.locator('#dict-lookup-button').click();
-  await expect(page.locator('#dict-card')).toBeVisible();
-  await expect(page.locator('#dict-word')).toHaveText('identity');
-  await expect(page.locator('#dict-translation-text')).toContainText('身份');
+  await clickPanelWord(page, 'identity');
+  await expect(page.locator('#query-popover')).toBeVisible();
+  await expect(page.locator('#qp-source')).toHaveText('词典');
+  await expect(page.locator('#query-popover .dict-word')).toHaveText('identity');
+  await expect(page.locator('#query-popover .dict-text').first()).toContainText('身份');
 });

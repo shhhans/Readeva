@@ -16,7 +16,8 @@ import {
 import { PdfViewer } from './pdf-viewer.js';
 import { ParsePanel } from './parse-panel.js';
 import { PageLinkage } from './page-linkage.js';
-import { WordLookup } from './dictionary.js';
+import { WordSelection } from './word-selection.js';
+import { SelectionQuery } from './selection-query.js';
 import { Translator } from './translator.js';
 import { escapeSelector } from './dom-utils.js';
 
@@ -392,7 +393,8 @@ function teardownReader() {
     state.viewer = null;
   }
   if (state.parsePanel) state.parsePanel.reset();
-  if (state.wordLookup) state.wordLookup.reset();
+  if (state.wordSelection) state.wordSelection.reset();
+  if (state.selectionQuery) state.selectionQuery.reset();
   if (state.translator) state.translator.reset();
   // 清除渲染完成标记，避免残留值干扰下次打开时的就绪判定。
   delete $('#viewer').dataset.page;
@@ -529,36 +531,26 @@ document.addEventListener('keydown', (event) => {
 // 右侧解析面板：展示当前页解析状态与结构化内容。
 state.parsePanel = new ParsePanel({ root: $('#parse-panel') });
 
-// 选词查词（Issue #7）：右侧选词 → ECDICT 离线查询，结果停靠在面板底部。
-state.wordLookup = new WordLookup({
+// 整词选择（Issue #55）：右侧解析原文的绿色整词交互——悬浮预览、单击选中、
+// 拖选预览与释放提交（选区事件由查询浮层消费）。
+state.wordSelection = new WordSelection({ panel: $('#parse-panel'), content: $('#parse-content') });
+state.wordSelection.attach();
+
+// 查询浮层（Issue #55）：查词与选文翻译共用的临时结果浮层——会话缓存、迟到响应
+// 隔离与失败重试；查词与预览均不产生持久阅读产物。
+state.selectionQuery = new SelectionQuery({
   panel: $('#parse-panel'),
   content: $('#parse-content'),
-  toolbar: $('#selection-toolbar'),
-  lookupButton: $('#dict-lookup-button'),
-  card: $('#dict-card'),
-  elements: {
-    word: $('#dict-word'),
-    phonetic: $('#dict-phonetic'),
-    close: $('#dict-close'),
-    status: $('#dict-status'),
-    translation: $('#dict-translation'),
-    translationText: $('#dict-translation-text'),
-    definition: $('#dict-definition'),
-    definitionText: $('#dict-definition-text'),
-    meta: $('#dict-meta'),
-    attribution: $('#dict-attribution'),
-  },
+  popover: $('#query-popover'),
 });
-state.wordLookup.attach();
+state.selectionQuery.attach();
 
-// 选文与内容块翻译（Issue #8）：右侧主动翻译，译文显示在对应内容旁；
-// 复用已保存译文，请求中/失败状态可见。
+// 选文与内容块翻译（Issue #8）：内容块/区域翻译入口与已保存译文取回恢复；
+// 请求中/失败状态可见。选文临时查询由查询浮层负责（Issue #55）。
 state.translator = new Translator({
   panel: $('#parse-panel'),
   content: $('#parse-content'),
   blocks: $('#parse-blocks'),
-  toolbar: $('#selection-toolbar'),
-  translateButton: $('#translate-selection-button'),
 });
 state.translator.attach();
 

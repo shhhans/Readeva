@@ -141,28 +141,24 @@
             <div id="parse-state" class="parse-state"></div>
             <div id="parse-blocks" class="parse-blocks"></div>
           </div>
-          <!-- 词典卡片（Issue #7）：选词查询 ECDICT 离线词典的结果区，停靠在面板底部。 -->
-          <div id="dict-card" hidden>
-            <header class="dict-card-header">
-              <span id="dict-word" class="dict-word"></span>
-              <span id="dict-phonetic" class="dict-phonetic mono" hidden></span>
+          <!-- 查询浮层（Issue #55）：查词与选文翻译共用，靠近选区、受可视区域约束；
+               加载/成功/失败/重试都在同一浮层呈现，结果文字可普通选择复制。 -->
+          <div id="query-popover" hidden>
+            <header class="qp-header">
+              <span id="qp-kind" class="qp-kind"></span>
+              <span id="qp-source" class="qp-source-tag" hidden></span>
               <span class="spacer"></span>
-              <button id="dict-close" type="button" title="关闭词典结果" aria-label="关闭词典结果">×</button>
+              <button id="qp-close" type="button" title="关闭查询浮层" aria-label="关闭查询浮层">×</button>
             </header>
-            <div class="dict-body">
-              <p id="dict-status" class="dict-status" hidden></p>
-              <div id="dict-translation" class="dict-section" hidden>
-                <span class="dict-label">释义</span>
-                <p id="dict-translation-text" class="dict-text"></p>
+            <div id="qp-body" class="qp-body">
+              <p id="qp-note" class="qp-note" hidden></p>
+              <div class="qp-status-row">
+                <p id="qp-status" class="qp-status" hidden></p>
+                <button id="qp-retry" type="button" hidden>重试</button>
               </div>
-              <div id="dict-definition" class="dict-section" hidden>
-                <span class="dict-label">英释</span>
-                <p id="dict-definition-text" class="dict-text"></p>
-              </div>
-              <div id="dict-meta" class="dict-meta" hidden></div>
+              <div id="qp-result" class="qp-result" hidden></div>
             </div>
-            <!-- 页脚归因：命中后展示真实许可与上游数据来源（来自构建产物 manifest.json）；无归因时降级为静态文案。 -->
-            <footer class="dict-card-footer" id="dict-attribution">释义来自本地 ECDICT 词典（MIT License）· 离线查询</footer>
+            <footer id="qp-footer" class="dict-card-footer" hidden></footer>
           </div>
         </aside>
       </div>
@@ -182,12 +178,6 @@
           </div>
         </form>
       </dialog>
-      <!-- 选词工具条（Issue #7 / Issue #8）：右侧内容选中文本后浮现，
-           「查词」发起 ECDICT 离线查询，「翻译」主动翻译选文（默认中文，MiniMax）。 -->
-      <div id="selection-toolbar" hidden>
-        <button id="dict-lookup-button" type="button">查词</button>
-        <button id="translate-selection-button" type="button">翻译</button>
-      </div>
     </section>
   </div>
   <script type="module" src="/app.js"></script>
