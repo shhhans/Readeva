@@ -222,11 +222,61 @@ test.describe('整词查词端点（词典命中 → LLM 句子上下文回退�
         body: JSON.stringify({ word: 'provenance', parseId: localParseId }),
       });
       expect(res2.status).toBe(503);
-      expect((await res2.json()).error).toBe('translation service not configured');
+      const body = await res2.json();
+      expect(body.error).toBe('translation service not configured');
+      // 该独立服务未准备词典：503 必须保留已算出的词典故障说明（R1 Standards B2 附带）。
+      expect(body.dictionaryError).toBe('dictionary data not prepared');
     } finally {
       await stopService(localService);
       await localDocling.close();
       await localMinimax.close();
+    }
+  });
+
+  test('词典未收录且 LLM 未配置（词典已准备）：503 且 dictionaryError 为空', async () => {
+    const localMinimax = await startMockMinimax();
+    const localDocling = await startMockDocling({});
+    const localDict = fs.mkdtempSync(path.join(os.tmpdir(), 'readeva-dict-503-null-'));
+    await buildDictionary({ csvPath: FIXTURE_CSV, outDir: localDict, minEntries: 1 });
+    const localService = await startService({
+      env: {
+        READEVA_DOCLING_URL: localDocling.base,
+        READEVA_MINIMAX_BASE_URL: `${localMinimax.base}/v1`,
+        MINIMAX_API_KEY: '',
+        READEVA_ECDICT_DIR: localDict,
+      },
+    });
+    try {
+      const res = await fetch(`${localService.base}/api/documents/import`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/pdf', 'x-filename': 'sample-a.pdf' },
+        body: fs.readFileSync(FIXTURE_A),
+      });
+      const localDocId = (await res.json()).document.id;
+      await fetch(`${localService.base}/api/documents/${localDocId}/pages/1/parse`, { method: 'POST' });
+      await expect
+        .poll(async () => {
+          const r = await fetch(`${localService.base}/api/documents/${localDocId}/pages/1/parse`);
+          return (await r.json()).status;
+        })
+        .toBe('succeeded');
+      const localParseId = (
+        await (await fetch(`${localService.base}/api/documents/${localDocId}/pages/1/parse/result`)).json()
+      ).parse.parseId;
+      const res2 = await fetch(`${localService.base}/api/documents/${localDocId}/pages/1/word-lookup`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ word: 'provenance', parseId: localParseId }),
+      });
+      expect(res2.status).toBe(503);
+      const body = await res2.json();
+      expect(body.error).toBe('translation service not configured');
+      expect(body.dictionaryError).toBeNull(); // 词典已准备且只是未收录：无故障说明
+    } finally {
+      await stopService(localService);
+      await localDocling.close();
+      await localMinimax.close();
+      fs.rmSync(localDict, { recursive: true, force: true });
     }
   });
 

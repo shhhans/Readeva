@@ -17,15 +17,19 @@ async function request(path, options = {}) {
   const response = await fetch(`${getServiceBase()}${path}`, options);
   if (!response.ok) {
     let detail = `${response.status}`;
+    let data = null;
     try {
       const body = await response.json();
+      data = body;
       if (body?.error) detail = body.error;
     } catch {
       /* 非 JSON 响应时使用状态码 */
     }
     const err = new Error(`请求失败（${detail}）`);
-    // 保留状态码供调用方分支处理（如查词：404 未收录 / 503 词典未准备）。
+    // 保留状态码与响应体供调用方分支处理（如查词：404 未收录 / 503 未配置且携带
+    // dictionaryError 词典故障说明）。
     err.status = response.status;
+    err.data = data;
     throw err;
   }
   return response.json();

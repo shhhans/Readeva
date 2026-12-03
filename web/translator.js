@@ -1,11 +1,6 @@
 import { fetchPageTranslations, requestDeleteTranslation, requestTranslation } from './api.js';
-import { escapeSelector } from './dom-utils.js';
+import { DEFAULT_TARGET_LANGUAGE, LANGUAGE_LABELS, escapeSelector, truncatePreview } from './dom-utils.js';
 import { BLOCKS_CHANGED_EVENT } from './parse-panel.js';
-
-/** 默认目标语言（父规格：翻译默认中文；与服务端默认一致）。 */
-const DEFAULT_TARGET_LANGUAGE = 'zh';
-/** 目标语言代码 → 展示名（未列举的代码原样展示）。 */
-const LANGUAGE_LABELS = { zh: '中文', en: 'English' };
 
 /**
  * 归一化选文文本（与服务端 normalizeSelectionText 一致：NFC + 空白折叠 + 去首尾）。
@@ -18,11 +13,7 @@ function normalizeSelectionText(text) {
     .trim();
 }
 
-/** 原文预览截断（前 60 字符 + …；完整文本在 title 悬浮展示）。 */
-function truncatePreview(text) {
-  const t = String(text ?? '');
-  return t.length > 60 ? `${t.slice(0, 60)}…` : t;
-}
+/** 原文预览截断由共享模块 `web/dom-utils.js` 提供（CODING_STANDARDS §6）。 */
 
 /**
  * 选文与内容块翻译（Issue #8）：右侧主动翻译，译文显示在对应内容旁。

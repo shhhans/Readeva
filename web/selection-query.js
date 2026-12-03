@@ -1,16 +1,10 @@
 import { fetchTranslateService, requestSelectionPreview, requestWordLookup } from './api.js';
+import { DEFAULT_TARGET_LANGUAGE, LANGUAGE_LABELS, truncatePreview } from './dom-utils.js';
 import { BLOCKS_CHANGED_EVENT } from './parse-panel.js';
 import { WORD_SELECTION_CLEAR_EVENT, WORD_SELECTION_QUERY_EVENT } from './word-selection.js';
 
-/** 默认目标语言（父规格：翻译默认中文；与服务端默认一致）。 */
-const DEFAULT_TARGET_LANGUAGE = 'zh';
-/** 目标语言代码 → 展示名（未列举的代码原样展示）。 */
-const LANGUAGE_LABELS = { zh: '中文', en: 'English' };
-
 /** 浮层与视口边缘的最小间距（像素）。 */
 const POPOVER_MARGIN_PX = 8;
-/** 原文预览截断（前 60 字符 + …；完整文本在 title 悬浮展示）。 */
-const PREVIEW_LIMIT = 60;
 
 /**
  * 考试标签 → 展示文案（ECDICT tag 字段，空格分割）。
@@ -85,11 +79,6 @@ function formatExchange(raw) {
       return `${label} ${word}`;
     })
     .filter(Boolean);
-}
-
-function truncatePreview(text) {
-  const t = String(text ?? '');
-  return t.length > PREVIEW_LIMIT ? `${t.slice(0, PREVIEW_LIMIT)}…` : t;
 }
 
 /** 渲染按 “\n” 分行的纯文本行（无 HTML 注入）。 */
@@ -393,49 +382,61 @@ export class SelectionQuery {
     this.el.result.hidden = true;
     this.el.footer.replaceChildren();
     this.el.footer.hidden = true;
+    this.position(descriptor.rect);
   }
 
   renderResult(descriptor, payload) {
     this.popover.hidden = false;
-    if (descriptor.kind === 'lookup') {
-      if (payload.source === 'dictionary') {
-        this.setKind(descriptor, '词典');
-        this.setNote('');
-        this.setStatus('');
-        this.renderDictEntry(payload.entry ?? {}, {
-          license: payload.license,
-          dataSources: payload.dataSources,
-        });
-      } else {
-        // LLM 解释：标注来源；词典未收录/故障均给出说明（词典故障明确报告）。
-        this.setKind(descriptor, 'AI');
-        this.setNote(
-          payload.dictionaryError
-            ? `词典查询失败：${payload.dictionaryError}`
-            : `词典未收录「${descriptor.word}」`,
-        );
-        this.setStatus('');
-        this.renderExplanation(payload.explanation ?? '', payload.model ?? '');
+    try {
+      if (descriptor.kind === 'lookup') {
+        if (payload.source === 'dictionary') {
+          this.setKind(descriptor, '词典');
+          this.setNote('');
+          this.setStatus('');
+          this.renderDictEntry(payload.entry ?? {}, {
+            license: payload.license,
+            dataSources: payload.dataSources,
+          });
+        } else {
+          // LLM 解释：标注来源；词典未收录/故障均给出说明（词典故障明确报告）。
+          this.setKind(descriptor, 'AI');
+          this.setNote(
+            payload.dictionaryError
+              ? `词典查询失败：${payload.dictionaryError}`
+              : `词典未收录「${descriptor.word}」`,
+          );
+          this.setStatus('');
+          this.renderExplanation(payload.explanation ?? '', payload.model ?? '');
+        }
+        return;
       }
-      return;
+      // 选文翻译预览：原文预览 + 译文 + 引擎与目标语言（临时查询，不插入结果块）。
+      this.setKind(descriptor, '选文');
+      this.setNote('');
+      this.setStatus('');
+      this.renderTranslation(descriptor.text, payload.text ?? '', payload.model ?? '');
+    } finally {
+      // 结果态按实际高度重新钳制视口：加载态高度 ≠ 结果态高度，仅定位一次会让
+      // 长结果溢出可视区域（Issue #55 R1 Standards B3 / Spec B2）。
+      this.position(descriptor.rect);
     }
-    // 选文翻译预览：原文预览 + 译文 + 引擎与目标语言（临时查询，不插入结果块）。
-    this.setKind(descriptor, '选文');
-    this.setNote('');
-    this.setStatus('');
-    this.renderTranslation(descriptor.text, payload.text ?? '', payload.model ?? '');
   }
 
   renderError(descriptor, err) {
     let message;
     if (err?.status === 503) {
       message = '翻译服务未配置：请在服务端设置 MINIMAX_API_KEY 后重启服务。';
+      // 词典故障与未配置同时发生：保留词典故障提示（用户看得到为何没有词条）。
+      this.setNote(err?.data?.dictionaryError ? `词典查询失败：${err.data.dictionaryError}` : '');
     } else if (err?.status === 409) {
       message = '解析已更新，本次查询已失效：请重新选择后重试。';
+      this.setNote('');
     } else {
       message = `${descriptor.kind === 'lookup' ? '查词失败' : '翻译失败'}：${err?.message ?? '未知错误'}`;
+      this.setNote('');
     }
     this.setStatus(message, { error: true });
+    this.position(descriptor.rect);
   }
 
   /** 词典词条渲染（沿用查词卡片的信息结构：词条/音标/中英释义/元信息/归因）。 */

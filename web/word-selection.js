@@ -134,12 +134,19 @@ export class WordSelection {
   onMouseUp(event) {
     const it = this.interaction;
     if (!it) return;
-    const startX = it.startWord;
+    const dragged = it.dragging;
     const releaseWord = this.wordAt(event.clientX, event.clientY) ?? it.lastWord;
     this.cancelInteraction();
-    const words = this.wordRange(startX, releaseWord);
+    if (!dragged) {
+      // 未越过手抖阈值一律按单击：只查起点词——即使释放点落在相邻词边缘
+      //（轻微手抖仍是单击，不按释放位置的跨词范围误判为翻译，Issue #55 AC2）。
+      this.commit([it.startWord], it.startWord, false);
+      return;
+    }
+    const words = this.wordRange(it.startWord, releaseWord);
     if (words.length === 0) return;
-    this.commit(words, releaseWord, it.dragging);
+    // 实际拖动（越过阈值）释放即整体翻译（按起点..释放词的正文顺序组合）。
+    this.commit(words, releaseWord, true);
   }
 
   /* ---------------- 词集合与渲染 ---------------- */
@@ -245,7 +252,9 @@ export class WordSelection {
       });
     }
     const text = segments.join(' ').replace(/\s+/g, ' ').trim();
-    const isLookup = words.length === 1;
+    // 查询种类按实际拖动语义判定：未越过阈值 = 单击查词（此时 words 恒为起点词），
+    // 实际拖动 = 整体翻译（与词数无关，拖动覆盖单一词也是对该选文的翻译）。
+    const isLookup = !dragged;
     const anchorWord = isLookup ? words[0] : releaseWord;
     const anchorRect = anchorWord?.getBoundingClientRect() ?? null;
     const wordEl = words[0];

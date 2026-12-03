@@ -743,7 +743,10 @@ app.post('/api/documents/:id/pages/:page/word-lookup', async (req, res, next) =>
 
     // 2) 词典未收录/故障 → LLM 解释（带所在句子上下文，标注来源与引擎）。
     if (!minimaxTranslator.configured) {
-      return res.status(503).json({ error: 'translation service not configured' });
+      // 未配置时保留已算出的词典故障说明：客户端能同时报告两类故障。
+      return res
+        .status(503)
+        .json({ error: 'translation service not configured', dictionaryError });
     }
     try {
       const explained = await minimaxTranslator.explainWord({ word: rawWord, sentence: context });

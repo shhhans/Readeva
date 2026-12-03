@@ -279,6 +279,46 @@ test('轻微手抖（3px 位移）仍按单击查词，不触发翻译', async (
   expect(minimax.chatCalls()).toBe(callsBefore);
 });
 
+test('阈值内靠词缘手抖（释放落在相邻词内）：仍按单击只查起点词，不误判翻译', async ({ page }) => {
+  await openReader(page);
+  await gotoPage(page, 3);
+  await trackQueryEvents(page);
+  const callsBefore = minimax.chatCalls();
+
+  // 与 Spec 审查夹具同法：临时缩小字号以放大「词间空隙 + 按下/释放边距 ≤ 5px 阈值」
+  // 的可测窗口（被测语义与字号无关：阈值内释放到相邻词 → 仍按单击查起点词）。
+  await page.addStyleTag({ content: '#parse-content .unit-text { font-size: 8px; }' });
+  // 按住起点词 'handles' 右缘内 1.2px，释放落在相邻词 "don't" 左缘内 1.2px：
+  // 位移 = 实际词间空隙 + 2.4px，必须 ≤ 5px 手抖阈值（前置条件显式断言）。
+  const press = await page.evaluate(() => {
+    const words = [...document.querySelectorAll('#parse-content .q-word')];
+    const start = words.find((n) => n.textContent === 'handles');
+    const next = words.find((n) => n.textContent === "don't");
+    if (!start || !next) return null;
+    const a = start.getBoundingClientRect();
+    const b = next.getBoundingClientRect();
+    const y = (a.top + a.bottom) / 2;
+    return { pressX: a.right - 1.2, releaseX: b.left + 1.2, y, gap: b.left - a.right };
+  });
+  expect(press, '页面上找不到起点/相邻词对').not.toBeNull();
+  const move = press.releaseX - press.pressX;
+  expect(move, `词间空隙 ${press.gap.toFixed(2)}px + 2.4px 应 ≤ 5px 手抖阈值（前置）`).toBeLessThanOrEqual(5);
+  await page.mouse.move(press.pressX, press.y);
+  await page.mouse.down();
+  await page.mouse.move(press.releaseX, press.y, { steps: 2 });
+  await page.mouse.up();
+
+  await expect(page.locator('#query-popover')).toBeVisible();
+  await expect(page.locator('#qp-kind')).toHaveText('查词');
+  const detail = await page.evaluate(() => window.__queryEvents.at(-1));
+  expect(detail.kind).toBe('lookup');
+  expect(detail.dragged).toBe(false);
+  expect(detail.word).toBe('handles');
+  // 只查起点词：LLM 收到的是单词解释请求，而不是相邻两词的翻译。
+  expect(minimax.chatCalls()).toBe(callsBefore + 1);
+  expect(minimax.requests.at(-1).text).toContain('Word: handles');
+});
+
 test('跨单元拖选：释放只触发一次整体翻译，组合文本按真实来源还原', async ({ page }) => {
   await openReader(page);
   await trackQueryEvents(page);
@@ -364,6 +404,35 @@ test('长译文在浮层内滚动，浮层不超出可视区域', async ({ page 
     const box = await page.locator('#query-popover').boundingBox();
     expect(box.x).toBeGreaterThanOrEqual(8);
     expect(box.x + box.width).toBeLessThanOrEqual(1280);
+    expect(box.y).toBeGreaterThanOrEqual(8);
+    expect(box.y + box.height).toBeLessThanOrEqual(800);
+  } finally {
+    minimax.setBehavior(null);
+  }
+});
+
+test('下半视口长结果：结果渲染后按实际高度重新钳制，浮层整体在视口内', async ({ page }) => {
+  await openReader(page);
+  // 把内容列表滚到底：未归属区末词落在视口下半部（距视口底不足 100px）——
+  // 长结果渲染后若不按实际高度重新钳制就会大段溢出视口（Spec 审查 B2 实测场景）。
+  const placed = await page.evaluate(() => {
+    const content = document.getElementById('parse-content');
+    content.scrollTop = content.scrollHeight;
+    const el = [...document.querySelectorAll('#parse-content .q-word')].at(-1);
+    if (!el) return null;
+    return el.getBoundingClientRect().bottom;
+  });
+  expect(placed, '滚动后找不到末词').not.toBeNull();
+  expect(placed, `末词应落在视口下半部（实测 bottom=${placed?.toFixed(0)}）`).toBeGreaterThanOrEqual(550);
+
+  const longText = '长译文'.repeat(400);
+  minimax.setBehavior([{ text: longText }]);
+  try {
+    await dragWordTo(page, 'any', 'assignment');
+    await expect(page.locator('#query-popover')).toBeVisible();
+    await expect(page.locator('#qp-result .translation-text')).toHaveText(longText);
+    const box = await page.locator('#query-popover').boundingBox();
+    // 结果态按实际高度重新定位：浮层完整落在视口内（靠近选区且受可视区域约束）。
     expect(box.y).toBeGreaterThanOrEqual(8);
     expect(box.y + box.height).toBeLessThanOrEqual(800);
   } finally {
@@ -534,6 +603,33 @@ test('重开文档后临时查询缓存失效（请求计数验证生命周期�
   expect(minimax.chatCalls()).toBe(callsBeforeClose + 1);
 });
 
+test('解析不可用查词：浮层 409 明确提示 + 重试恢复（主流程不受阻断）', async ({ page }) => {
+  await openReader(page);
+  await gotoPage(page, 4); // 与后一用例共用的布局页；恢复后内容相同（parseId 不变）
+  // 外部删除第 4 页解析记录（与 parse-inline-status.spec 同一既有手法：状态回到
+  // 未开始），内容仍在屏上——此时查词请求被服务端真实 409（page parse is not
+  // available，浮层降级路径的浏览器级覆盖，R1 Standards B2）。
+  fs.rmSync(path.join(service.dataDir, 'parses', docId, 'page-4.json'), { force: true });
+  const callsBefore = minimax.chatCalls();
+  await clickWord(page, 'Hovering');
+  await expect(page.locator('#query-popover')).toBeVisible();
+  await expect(page.locator('#qp-status')).toContainText('解析已更新');
+  await expect(page.locator('#qp-status')).toContainText('重新选择后重试');
+  await expect(page.locator('#qp-retry')).toBeVisible();
+  expect(minimax.chatCalls()).toBe(callsBefore); // 409 不调用 LLM
+
+  // 重新解析恢复解析成果（相同内容 → parseId 不变）。点击浮层外按钮会先关闭浮层
+  //（预期的浮层交互）；解析恢复后重新选择即恢复正常查词（主流程不受阻断）。
+  await page.locator('.parse-entry-reparse').click();
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
+    timeout: 15000,
+  });
+  await expect(page.locator('#query-popover')).toBeHidden();
+  await clickWord(page, 'Hovering');
+  await expect(page.locator('.qp-explanation')).toContainText('【释】');
+  expect(minimax.chatCalls()).toBe(callsBefore + 1);
+});
+
 test('解析替换后：浮层关闭，晚响应不重开', async ({ page }) => {
   await openReader(page);
   await gotoPage(page, 4); // 第 4 页同为区域树布局；重解析替换不影响第 1 页的后续用例
@@ -624,4 +720,97 @@ test('旧版块列表：单击查词与跨块拖选（组合文本精确、跳�
   const selection = await page.evaluate(() => window.getSelection().toString());
   expect(selection).toContain('document is stored per content identity');
   expect(selection).toContain('This paragraph deliberately carries no provenance');
+});
+
+test('翻译服务未配置：浮层 503 明确提示 + 重试入口，词典命中主流程不受阻断', async ({ page }) => {
+  // 独立服务：显式清空 MINIMAX_API_KEY（本机可能已设真实密钥）+ 固定词典 + mock Docling。
+  const localDict = fs.mkdtempSync(path.join(os.tmpdir(), 'readeva-dict-unconfigured-'));
+  await buildDictionary({ csvPath: FIXTURE_CSV, outDir: localDict, minEntries: 1 });
+  const localDocling = await startMockDocling({ byPage: { 2: LEGACY_DOC } });
+  const localService = await startService({
+    env: {
+      READEVA_DOCLING_URL: localDocling.base,
+      READEVA_ECDICT_DIR: localDict,
+      MINIMAX_API_KEY: '',
+    },
+  });
+  try {
+    const res = await fetch(`${localService.base}/api/documents/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/pdf', 'x-filename': 'sample-a.pdf' },
+      body: fs.readFileSync(FIXTURE_A),
+    });
+    const localDocId = (await res.json()).document.id;
+    await fetch(`${localService.base}/api/documents/${localDocId}/pages/2/parse`, { method: 'POST' });
+    await expect
+      .poll(async () => {
+        const r = await fetch(`${localService.base}/api/documents/${localDocId}/pages/2/parse`);
+        return (await r.json()).status;
+      })
+      .toBe('succeeded');
+
+    await page.goto(`${localService.base}/#/read/${localDocId}`);
+    await expect(page.locator('#parse-content .parse-block').first()).toBeVisible({ timeout: 15000 });
+    // 词典未收录 → 走 LLM 回退 → 未配置 503：浮层明确提示 + 重试入口。
+    await clickWord(page, 'document');
+    await expect(page.locator('#query-popover')).toBeVisible();
+    await expect(page.locator('#qp-status')).toContainText('翻译服务未配置');
+    await expect(page.locator('#qp-status')).toContainText('MINIMAX_API_KEY');
+    await expect(page.locator('#qp-retry')).toBeVisible();
+    // 词典已准备且只是未收录：无词典故障说明。
+    await expect(page.locator('#qp-note')).toBeHidden();
+
+    // 主流程不受阻断：词典命中查词（不需要 LLM）照常可用。
+    await page.keyboard.press('Escape');
+    await clickWord(page, 'identity');
+    await expect(page.locator('#query-popover .dict-word')).toHaveText('identity');
+    await expect(page.locator('#qp-source')).toHaveText('词典');
+  } finally {
+    await stopService(localService);
+    await localDocling.close();
+    fs.rmSync(localDict, { recursive: true, force: true });
+  }
+});
+
+test('翻译服务未配置且词典故障：503 提示保留词典故障说明', async ({ page }) => {
+  // 独立服务：MINIMAX_API_KEY 清空 + 词典目录为空（数据未准备）——查词同时遭遇
+  // 两类故障，浮层必须同时给出 503 主提示与词典故障说明（R1 Standards B2 附带）。
+  const emptyDict = fs.mkdtempSync(path.join(os.tmpdir(), 'readeva-dict-unprepared-'));
+  const localDocling = await startMockDocling({ byPage: { 2: LEGACY_DOC } });
+  const localService = await startService({
+    env: {
+      READEVA_DOCLING_URL: localDocling.base,
+      READEVA_ECDICT_DIR: emptyDict,
+      MINIMAX_API_KEY: '',
+    },
+  });
+  try {
+    const res = await fetch(`${localService.base}/api/documents/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/pdf', 'x-filename': 'sample-a.pdf' },
+      body: fs.readFileSync(FIXTURE_A),
+    });
+    const localDocId = (await res.json()).document.id;
+    await fetch(`${localService.base}/api/documents/${localDocId}/pages/2/parse`, { method: 'POST' });
+    await expect
+      .poll(async () => {
+        const r = await fetch(`${localService.base}/api/documents/${localDocId}/pages/2/parse`);
+        return (await r.json()).status;
+      })
+      .toBe('succeeded');
+
+    await page.goto(`${localService.base}/#/read/${localDocId}`);
+    await expect(page.locator('#parse-content .parse-block').first()).toBeVisible({ timeout: 15000 });
+    await clickWord(page, 'document');
+    await expect(page.locator('#query-popover')).toBeVisible();
+    await expect(page.locator('#qp-status')).toContainText('翻译服务未配置');
+    await expect(page.locator('#qp-retry')).toBeVisible();
+    // 词典故障提示保留（不因 503 丢失）。
+    await expect(page.locator('#qp-note')).toContainText('词典查询失败');
+    await expect(page.locator('#qp-note')).toContainText('dictionary data not prepared');
+  } finally {
+    await stopService(localService);
+    await localDocling.close();
+    fs.rmSync(emptyDict, { recursive: true, force: true });
+  }
 });
