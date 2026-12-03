@@ -1,4 +1,9 @@
-import { fetchTranslateService, requestSelectionPreview, requestWordLookup, requestSaveWordNote } from './api.js';
+import {
+  fetchTranslateService,
+  requestSelectionPreview,
+  requestWordLookup,
+  requestSaveWordNote,
+} from './api.js';
 import {
   DEFAULT_TARGET_LANGUAGE,
   LANGUAGE_LABELS,
@@ -516,7 +521,7 @@ export class SelectionQuery {
         word: descriptor.word,
         resultText,
         kind: payload.source === 'dictionary' ? 'dictionary' : 'llm',
-        model: payload.source === 'llm' ? payload.model ?? null : null,
+        model: payload.source === 'llm' ? (payload.model ?? null) : null,
         anchorUnitId: descriptor.anchorUnitId,
         sourceRanges: descriptor.ranges.map((range) => ({
           unitId: range.unitId,

@@ -1266,9 +1266,7 @@ app.post('/api/documents/:id/pages/:page/word-notes', async (req, res, next) => 
       return res.status(404).json({ error: 'document not found' });
     }
     if (outcome.conflict) {
-      return res
-        .status(409)
-        .json({ error: 'page parse replaced during save', parseId: outcome.parseId });
+      return res.status(409).json({ error: 'page parse replaced during save', parseId: outcome.parseId });
     }
     if (outcome.duplicated) {
       return res.status(200).json({ saved: false, duplicated: true, note: outcome.note });

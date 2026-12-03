@@ -933,9 +933,7 @@ export class ParseTaskManager {
   /** 清除绑定某次解析的保存产物（Issue #56）；失败只记日志（不影响解析替换结果）。 */
   async clearBoundWordNotes(docId, parseId) {
     if (!this.wordNotes) {
-      console.warn(
-        `word note store unavailable; skip clearing word notes (doc=${docId} parseId=${parseId})`,
-      );
+      console.warn(`word note store unavailable; skip clearing word notes (doc=${docId} parseId=${parseId})`);
       return;
     }
     try {

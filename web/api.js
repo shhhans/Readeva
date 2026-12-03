@@ -200,7 +200,11 @@ export const fetchPageWordNotes = (id, page) => request(`/api/documents/${id}/pa
  * 命中已有产物（响应携带原块，客户端定位已有块、保持原插入位置）；400/404/409
  * 同译文接口语义。产物身份由服务端按原文与结果内容计算（位置/时间/查询类型不参与）。
  */
-export function requestSaveWordNote(id, page, { parseId, word, resultText, kind, model, anchorUnitId, sourceRanges }) {
+export function requestSaveWordNote(
+  id,
+  page,
+  { parseId, word, resultText, kind, model, anchorUnitId, sourceRanges },
+) {
   return request(`/api/documents/${id}/pages/${page}/word-notes`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

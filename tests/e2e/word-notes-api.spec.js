@@ -38,7 +38,10 @@ let parseId;
 
 /** 已文档化的身份编码：JSON.stringify([sourceText, resultText]) 的 SHA-256。 */
 function expectedIdentity(sourceText, resultText) {
-  return crypto.createHash('sha256').update(JSON.stringify([sourceText, resultText])).digest('hex');
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify([sourceText, resultText]))
+    .digest('hex');
 }
 
 test.beforeAll(async () => {
@@ -69,9 +72,8 @@ test.beforeAll(async () => {
       })
       .toBe('succeeded');
   }
-  parseId = (
-    await (await fetch(`${service.base}/api/documents/${docId}/pages/1/parse/result`)).json()
-  ).parse.parseId;
+  parseId = (await (await fetch(`${service.base}/api/documents/${docId}/pages/1/parse/result`)).json()).parse
+    .parseId;
 });
 
 test.afterAll(async () => {
@@ -167,7 +169,13 @@ test.describe('保存产物身份与去重（SHA-256 仅由原文与结果内容
     expect(body.duplicated).toBe(true);
     expect(body.note.id).toBe(expectedIdentity('cabin', '客舱，船舱'));
     expect(body.note.kind).toBe('dictionary'); // 保留首次保存的展示标注
-    const again = await saveNote({ parseId, word: 'cabin', resultText: '客舱，船舱', kind: 'dictionary', anchorUnitId: 't5' });
+    const again = await saveNote({
+      parseId,
+      word: 'cabin',
+      resultText: '客舱，船舱',
+      kind: 'dictionary',
+      anchorUnitId: 't5',
+    });
     expect(again.status).toBe(200);
     expect((await again.json()).duplicated).toBe(true);
     expect((await listNotes()).body.notes).toHaveLength(1);
@@ -199,13 +207,31 @@ test.describe('保存产物身份与去重（SHA-256 仅由原文与结果内容
   });
 
   test('不同原文相同结果并存：不同身份各自成块（身份按字面内容，不归一化）', async () => {
-    const a = await saveNote({ parseId, word: 'harbor', resultText: '港口', kind: 'dictionary', anchorUnitId: 't5' });
-    const b = await saveNote({ parseId, word: 'Harbor', resultText: '港口', kind: 'dictionary', anchorUnitId: 't5' });
+    const a = await saveNote({
+      parseId,
+      word: 'harbor',
+      resultText: '港口',
+      kind: 'dictionary',
+      anchorUnitId: 't5',
+    });
+    const b = await saveNote({
+      parseId,
+      word: 'Harbor',
+      resultText: '港口',
+      kind: 'dictionary',
+      anchorUnitId: 't5',
+    });
     expect(a.status).toBe(201);
     expect(b.status).toBe(201);
     expect((await a.json()).note.id).not.toBe((await b.json()).note.id);
     // 大小写不同的原文内容不同 → 并存；已保存的 'cabin' 同内容再次保存仍命中同一产物。
-    const cabinAgain = await saveNote({ parseId, word: 'cabin', resultText: '客舱，船舱', kind: 'dictionary', anchorUnitId: 't9' });
+    const cabinAgain = await saveNote({
+      parseId,
+      word: 'cabin',
+      resultText: '客舱，船舱',
+      kind: 'dictionary',
+      anchorUnitId: 't9',
+    });
     expect(cabinAgain.status).toBe(200);
     expect((await listNotes()).body.notes).toHaveLength(5);
   });
@@ -213,36 +239,115 @@ test.describe('保存产物身份与去重（SHA-256 仅由原文与结果内容
 
 test.describe('参数校验与解析绑定', () => {
   test('非法参数 400：缺 word/空白/缺结果/空白结果/kind 非法/缺 parseId/锚点非法/范围非法/超长', async () => {
-    expect((await saveNote({ parseId, word: '', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' })).status).toBe(400);
-    expect((await saveNote({ parseId, word: '   ', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' })).status).toBe(400);
-    expect((await saveNote({ parseId, word: 'cabin', resultText: '', kind: 'dictionary', anchorUnitId: 't5' })).status).toBe(400);
-    expect((await saveNote({ parseId, word: 'cabin', resultText: '  ', kind: 'dictionary', anchorUnitId: 't5' })).status).toBe(400);
-    expect((await saveNote({ parseId, word: 'cabin', resultText: 'x', kind: 'translation', anchorUnitId: 't5' })).status).toBe(400);
-    expect((await saveNote({ word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' })).status).toBe(400);
-    expect((await saveNote({ parseId, word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 'bad id!' })).status).toBe(400);
-    expect((await saveNote({ parseId, word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5', sourceRanges: 'nope' })).status).toBe(400);
     expect(
-      (await saveNote({ parseId, word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5', sourceRanges: [{ unitId: 't5', textStart: -1, textEnd: 3 }] }))
+      (await saveNote({ parseId, word: '', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' })).status,
+    ).toBe(400);
+    expect(
+      (await saveNote({ parseId, word: '   ', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' }))
         .status,
     ).toBe(400);
     expect(
-      (await saveNote({ parseId, word: 'cabin', resultText: 'x'.repeat(20001), kind: 'dictionary', anchorUnitId: 't5' })).status,
+      (await saveNote({ parseId, word: 'cabin', resultText: '', kind: 'dictionary', anchorUnitId: 't5' }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await saveNote({ parseId, word: 'cabin', resultText: '  ', kind: 'dictionary', anchorUnitId: 't5' }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await saveNote({ parseId, word: 'cabin', resultText: 'x', kind: 'translation', anchorUnitId: 't5' }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await saveNote({ word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' })).status,
+    ).toBe(400);
+    expect(
+      (
+        await saveNote({
+          parseId,
+          word: 'cabin',
+          resultText: 'x',
+          kind: 'dictionary',
+          anchorUnitId: 'bad id!',
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await saveNote({
+          parseId,
+          word: 'cabin',
+          resultText: 'x',
+          kind: 'dictionary',
+          anchorUnitId: 't5',
+          sourceRanges: 'nope',
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await saveNote({
+          parseId,
+          word: 'cabin',
+          resultText: 'x',
+          kind: 'dictionary',
+          anchorUnitId: 't5',
+          sourceRanges: [{ unitId: 't5', textStart: -1, textEnd: 3 }],
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await saveNote({
+          parseId,
+          word: 'cabin',
+          resultText: 'x'.repeat(20001),
+          kind: 'dictionary',
+          anchorUnitId: 't5',
+        })
+      ).status,
     ).toBe(400);
     // 校验失败零写入。
     expect((await listNotes()).body.notes).toHaveLength(5);
   });
 
   test('parseId 绑定：不一致 409（含解析不可用）；未知文档 404；非法页码 400', async () => {
-    expect((await saveNote({ parseId: 'deadbeef', word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' })).status).toBe(409);
+    expect(
+      (
+        await saveNote({
+          parseId: 'deadbeef',
+          word: 'cabin',
+          resultText: 'x',
+          kind: 'dictionary',
+          anchorUnitId: 't5',
+        })
+      ).status,
+    ).toBe(409);
     const res = await fetch(`${service.base}/api/documents/unknown/pages/1/word-notes`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ parseId, word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' }),
+      body: JSON.stringify({
+        parseId,
+        word: 'cabin',
+        resultText: 'x',
+        kind: 'dictionary',
+        anchorUnitId: 't5',
+      }),
     });
     expect(res.status).toBe(404);
-    expect((await saveNote({ parseId, word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' }, 99)).status).toBe(400);
+    expect(
+      (
+        await saveNote(
+          { parseId, word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' },
+          99,
+        )
+      ).status,
+    ).toBe(400);
     // 解析不可用（第 2 页从未解析）：409 而非写入。
-    expect((await saveNote({ parseId, word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' }, 2)).status).toBe(409);
+    expect(
+      (await saveNote({ parseId, word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' }, 2))
+        .status,
+    ).toBe(409);
   });
 
   test('GET 语义：未解析页 parseId null 且空集合；解析页返回绑定集合', async () => {
@@ -309,7 +414,8 @@ test.describe('持久生命周期', () => {
   });
 
   test('解析替换：新 parseId 生效后旧绑定产物真删，新集合为空', async () => {
-    parseId4 = (await (await fetch(`${service.base}/api/documents/${docId}/pages/4/parse/result`)).json()).parse.parseId;
+    parseId4 = (await (await fetch(`${service.base}/api/documents/${docId}/pages/4/parse/result`)).json())
+      .parse.parseId;
     // 第 4 页保存一块，随后以不同内容重新解析（layout → default）。
     const res = await saveNote(
       { parseId: parseId4, word: 'layout', resultText: '【释】x', kind: 'llm', anchorUnitId: 't5' },
@@ -363,8 +469,8 @@ test.describe('持久生命周期', () => {
         return (await r.json()).status;
       })
       .toBe('succeeded');
-    parseId = (await (await fetch(`${service.base}/api/documents/${docId}/pages/1/parse/result`)).json()).parse
-      .parseId;
+    parseId = (await (await fetch(`${service.base}/api/documents/${docId}/pages/1/parse/result`)).json())
+      .parse.parseId;
     const list = await listNotes();
     expect(list.body.notes).toEqual([]);
     // 目录随首次保存重建。
@@ -416,7 +522,12 @@ test.describe('并发写入一致性（HTTP 黑盒）', () => {
       kind: 'llm',
       anchorUnitId: 'b1',
     };
-    const results = await Promise.all([saveNote(payload), saveNote(payload), saveNote(payload), saveNote(payload)]);
+    const results = await Promise.all([
+      saveNote(payload),
+      saveNote(payload),
+      saveNote(payload),
+      saveNote(payload),
+    ]);
     const statuses = results.map((r) => r.status).sort();
     expect(statuses).toEqual([200, 200, 200, 201]);
     const bodies = await Promise.all(results.map((r) => r.json()));
@@ -434,7 +545,10 @@ test.describe('成果包导出导入（Issue #56 纳入既有规则）', () => {
     const tr = await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ parseId, source: { kind: 'selection', text: 'The document is stored per content identity' } }),
+      body: JSON.stringify({
+        parseId,
+        source: { kind: 'selection', text: 'The document is stored per content identity' },
+      }),
     });
     expect(tr.status).toBe(201);
 

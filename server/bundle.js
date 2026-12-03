@@ -332,7 +332,15 @@ export function inspectBundle({ bundle, doc, parseStore }) {
  * 页写入顺序：解析记录（原子写）→ 译文（同一 parseId 文件的既有串行链）——与
  * 运行时的解析/翻译保存并发安全（链内串行，不丢条目）。
  */
-export async function applyBundleImport({ bundle, doc, parseStore, translationStore, wordNoteStore, library, mode }) {
+export async function applyBundleImport({
+  bundle,
+  doc,
+  parseStore,
+  translationStore,
+  wordNoteStore,
+  library,
+  mode,
+}) {
   if (mode !== 'overwrite' && mode !== 'missing') {
     throw new BundleError('导入模式非法（overwrite = 覆盖已有页面，missing = 仅导入缺失页面）');
   }
