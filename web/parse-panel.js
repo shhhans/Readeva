@@ -77,6 +77,41 @@ const REGION_CATEGORIES = {
 const TRANSLATABLE_KINDS = new Set(['heading', 'paragraph', 'list', 'table']);
 
 /**
+ * 英文式整词 token（Issue #55 整词选择）：词内撇号与连字符保留为单词一部分
+ *（如 don't、well-known、state-of-the-art），外围标点/空白不属于单词。
+ */
+const WORD_TOKEN_RE = /[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu;
+
+/**
+ * 把文本渲染为「整词 span + 其余原文文本节点」序列（Issue #55 整词选择的渲染基础）：
+ * - 词 span（.q-word）携带 data-q-start（该词在完整文本中的字符起点），供跨单元
+ *   组合选文时按真实字符范围还原词间原始标点与分隔（不依赖单节点包含猜测）；
+ * - 非词文本（标点/空白）保持原文文本节点，字符序列与原文完全一致（textContent 不变）。
+ */
+function renderWordSpans(el, text) {
+  const source = String(text ?? '');
+  el.replaceChildren();
+  WORD_TOKEN_RE.lastIndex = 0;
+  let last = 0;
+  for (let match = WORD_TOKEN_RE.exec(source); match; match = WORD_TOKEN_RE.exec(source)) {
+    if (match.index > last) el.append(document.createTextNode(source.slice(last, match.index)));
+    const word = document.createElement('span');
+    word.className = 'q-word';
+    word.dataset.qStart = String(match.index);
+    word.textContent = match[0];
+    el.append(word);
+    last = match.index + match[0].length;
+  }
+  if (last < source.length) el.append(document.createTextNode(source.slice(last)));
+}
+
+/** 查询文本容器标记（Issue #55）：词 span 的宿主元素，组合选文时从它读完整原文。 */
+function markQueryText(el) {
+  el.dataset.qText = '';
+  return el;
+}
+
+/**
  * 阅读视图右侧面板：展示当前页解析状态与结构化内容。
  *
  * - 原页立即打开，面板独立异步加载，不阻塞阅读；
@@ -892,9 +927,9 @@ export class ParsePanel {
     if (unit.bbox) el.dataset.bbox = JSON.stringify(unit.bbox);
     const blockId = unit.blockId ?? null;
     if (blockId) el.dataset.blockId = blockId;
-    const text = document.createElement('span');
+    const text = markQueryText(document.createElement('span'));
     text.className = 'unit-text';
-    text.textContent = unit.text ?? '';
+    renderWordSpans(text, unit.text ?? '');
     el.append(text);
     // 未归属文字的块没有区域节点承载翻译按钮：单元自身提供（同一块仅首个单元提供）。
     if (
@@ -1041,19 +1076,22 @@ export class ParsePanel {
       case 'heading':
         inner = document.createElement(block.level === 1 ? 'h3' : 'h4');
         inner.className = 'parse-heading';
-        inner.textContent = block.text;
+        markQueryText(inner);
+        renderWordSpans(inner, block.text);
         break;
       case 'paragraph':
         inner = document.createElement('p');
         inner.className = 'parse-paragraph';
-        inner.textContent = block.text;
+        markQueryText(inner);
+        renderWordSpans(inner, block.text);
         break;
       case 'list': {
         inner = document.createElement(block.ordered ? 'ol' : 'ul');
         inner.className = 'parse-list';
         for (const item of block.items ?? []) {
           const li = document.createElement('li');
-          li.textContent = item;
+          markQueryText(li);
+          renderWordSpans(li, item);
           inner.append(li);
         }
         break;
@@ -1096,7 +1134,8 @@ export class ParsePanel {
       const tr = document.createElement('tr');
       for (const cell of rows[0]) {
         const th = document.createElement('th');
-        th.textContent = cell;
+        markQueryText(th);
+        renderWordSpans(th, cell);
         tr.append(th);
       }
       thead.append(tr);
@@ -1107,7 +1146,8 @@ export class ParsePanel {
       const tr = document.createElement('tr');
       for (const cell of row ?? []) {
         const td = document.createElement('td');
-        td.textContent = cell;
+        markQueryText(td);
+        renderWordSpans(td, cell);
         tr.append(td);
       }
       tbody.append(tr);

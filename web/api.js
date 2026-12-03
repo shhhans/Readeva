@@ -17,15 +17,19 @@ async function request(path, options = {}) {
   const response = await fetch(`${getServiceBase()}${path}`, options);
   if (!response.ok) {
     let detail = `${response.status}`;
+    let data = null;
     try {
       const body = await response.json();
+      data = body;
       if (body?.error) detail = body.error;
     } catch {
       /* 非 JSON 响应时使用状态码 */
     }
     const err = new Error(`请求失败（${detail}）`);
-    // 保留状态码供调用方分支处理（如查词：404 未收录 / 503 词典未准备）。
+    // 保留状态码与响应体供调用方分支处理（如查词：404 未收录 / 503 未配置且携带
+    // dictionaryError 词典故障说明）。
     err.status = response.status;
+    err.data = data;
     throw err;
   }
   return response.json();
@@ -126,6 +130,34 @@ export const reparseAllPages = (id, page) =>
 export async function fetchDictionaryLookup(word) {
   const query = new URLSearchParams({ word });
   return request(`/api/dictionary/lookup?${query.toString()}`);
+}
+
+/* ---------------- 选择查询：查词回退与选文预览（Issue #55，临时查询不持久化） ---------------- */
+
+/**
+ * 整词查词（Issue #55）：词典命中直接返回词条（source:'dictionary'）；未收录/
+ * 词典故障自动回退带所在句子上下文的 LLM 解释（source:'llm'，dictionaryError
+ * 携带词典故障说明）；LLM 失败 502；未配置 503；解析已替换 409。临时查询，
+ * 服务端不落盘。
+ */
+export function requestWordLookup(id, page, { word, context, parseId }) {
+  return request(`/api/documents/${id}/pages/${page}/word-lookup`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ word, context, parseId }),
+  });
+}
+
+/**
+ * 选文翻译预览（Issue #55）：拖选释放后的整体翻译（默认中文）。临时查询——
+ * 不写入任何持久阅读产物；返回 { text, model, targetLanguage }。
+ */
+export function requestSelectionPreview(id, page, { parseId, text, targetLanguage }) {
+  return request(`/api/documents/${id}/pages/${page}/selection-preview`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ parseId, text, targetLanguage }),
+  });
 }
 
 /* ---------------- 选文与内容块翻译：MiniMax（Issue #8） ---------------- */

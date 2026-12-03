@@ -674,6 +674,164 @@ app.get('/api/dictionary/lookup', async (req, res, next) => {
   }
 });
 
+/* ---------------- 选择查询：查词回退与选文预览（Issue #55，临时查询不持久化） ---------------- */
+
+/** 词解释句子上下文长度上限（字符）：来自当前解析原文的句子，防御性截断。 */
+const MAX_WORD_CONTEXT_LENGTH = 2000;
+
+// 整词查词（Issue #55）：词典命中直接返回词条；词典未收录自动回退带所在句子
+// 上下文的 LLM 解释并标注来源；词典故障明确报告（dictionaryError）并同时走 LLM。
+// 临时查询：不写入任何持久阅读产物；请求校验先于任何外部调用。
+// - 200 { source:'dictionary', entry, license, dataSources }  词典命中（不调用 LLM）；
+// - 200 { source:'llm', explanation, model, dictionaryError }  未收录/故障回退 LLM；
+// - 400 非法参数（缺 word/仅空白/超长/缺 parseId）；404 未知文档；
+// - 409 parseId 与当前页解析不一致；503 LLM 未配置；502 LLM 失败。
+app.post('/api/documents/:id/pages/:page/word-lookup', async (req, res, next) => {
+  try {
+    const doc = library.getDocument(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'document not found' });
+    const page = resolvePageParam(req, res);
+    if (page === null) return;
+    // 查词请求 = 客户端活动（会话存续，Issue #6）。
+    parseTasks?.touch(doc.id);
+
+    const body = req.body ?? {};
+    const rawWord = typeof body.word === 'string' ? body.word.trim() : '';
+    const key = normalizeLookupKey(rawWord);
+    if (!key) return res.status(400).json({ error: 'word is required' });
+    if (key.length > MAX_LOOKUP_LENGTH) {
+      return res.status(400).json({ error: `word exceeds ${MAX_LOOKUP_LENGTH} characters` });
+    }
+    const context =
+      typeof body.context === 'string' ? body.context.trim().slice(0, MAX_WORD_CONTEXT_LENGTH) : '';
+    const parseId = typeof body.parseId === 'string' ? body.parseId.trim() : '';
+    if (!parseId) return res.status(400).json({ error: 'parseId is required' });
+
+    // 词与上下文来自当前页解析的原文：解析已替换/不可用时拒绝（与译文请求同语义）。
+    const current = parseStore.getRecord(doc.id, page);
+    if (!current || current.status !== 'succeeded') {
+      return res
+        .status(409)
+        .json({ error: 'page parse is not available', parseId: current?.parseId ?? null });
+    }
+    if (current.parseId !== parseId) {
+      return res.status(409).json({ error: 'page parse has been replaced', parseId: current.parseId });
+    }
+
+    // 1) 词典命中：纯本地查询，直接返回词条（不调用 LLM）。
+    let dictionaryError = null;
+    let entry = null;
+    try {
+      entry = await dictionaryStore.lookup(key);
+    } catch (err) {
+      // 词典故障（未准备/损坏）：明确报告并继续 LLM 回退（验收：词典故障明确报告，同时走 LLM）。
+      dictionaryError =
+        err instanceof DictionaryNotPreparedError
+          ? 'dictionary data not prepared'
+          : `dictionary lookup failed: ${err.message}`;
+    }
+    if (entry) {
+      const attribution = dictionaryStore.getAttribution();
+      return res.json({
+        source: 'dictionary',
+        word: rawWord,
+        entry,
+        license: attribution?.license ?? null,
+        dataSources: attribution?.dataSources ?? null,
+      });
+    }
+
+    // 2) 词典未收录/故障 → LLM 解释（带所在句子上下文，标注来源与引擎）。
+    if (!minimaxTranslator.configured) {
+      // 未配置时保留已算出的词典故障说明：客户端能同时报告两类故障。
+      return res.status(503).json({ error: 'translation service not configured', dictionaryError });
+    }
+    try {
+      const explained = await minimaxTranslator.explainWord({ word: rawWord, sentence: context });
+      return res.json({
+        source: 'llm',
+        word: rawWord,
+        explanation: explained.text,
+        model: explained.model,
+        dictionaryError,
+      });
+    } catch (err) {
+      if (!(err instanceof MinimaxServiceError)) throw err;
+      return res.status(502).json({ error: `word explanation failed: ${err.message}` });
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 选文翻译预览（Issue #55）：拖选释放后的整体翻译，临时查询不落盘——
+// 与 POST /translations 的区别是不写入任何译文存储（预览 ≠ 保存）。
+// - 200 { text, model, targetLanguage, parseId, page }；
+// - 400 非法参数（缺 parseId/text、选文仅空白或超长）；404 未知文档；
+// - 409 parseId 不一致；503 未配置；502 翻译失败。
+app.post('/api/documents/:id/pages/:page/selection-preview', async (req, res, next) => {
+  try {
+    const doc = library.getDocument(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'document not found' });
+    const page = resolvePageParam(req, res);
+    if (page === null) return;
+    parseTasks?.touch(doc.id);
+
+    const body = req.body ?? {};
+    const parseId = typeof body.parseId === 'string' ? body.parseId.trim() : '';
+    if (!parseId) return res.status(400).json({ error: 'parseId is required' });
+    const targetLanguage =
+      typeof body.targetLanguage === 'string' && body.targetLanguage.trim()
+        ? body.targetLanguage.trim().slice(0, 32)
+        : DEFAULT_TARGET_LANGUAGE;
+    if (!/^[A-Za-z0-9_-]+$/.test(targetLanguage)) {
+      return res.status(400).json({ error: 'targetLanguage must be a language code' });
+    }
+    const normalized = normalizeSelectionText(body.text);
+    if (!normalized) return res.status(400).json({ error: 'source.text is required' });
+    if (normalized.length > MAX_TRANSLATION_SOURCE_LENGTH) {
+      return res
+        .status(400)
+        .json({ error: `source.text exceeds ${MAX_TRANSLATION_SOURCE_LENGTH} characters` });
+    }
+
+    // 选文来自当前页解析的原文：解析已替换/不可用时拒绝（在途旧请求不污染新解析）。
+    const current = parseStore.getRecord(doc.id, page);
+    if (!current || current.status !== 'succeeded') {
+      return res
+        .status(409)
+        .json({ error: 'page parse is not available', parseId: current?.parseId ?? null });
+    }
+    if (current.parseId !== parseId) {
+      return res.status(409).json({ error: 'page parse has been replaced', parseId: current.parseId });
+    }
+
+    if (!minimaxTranslator.configured) {
+      return res.status(503).json({ error: 'translation service not configured' });
+    }
+
+    let translated;
+    try {
+      // 与持久译文请求共用在途去重：同文本并发预览/翻译只调用一次上游。
+      const dedupKey = `${doc.id}|${parseId}|${selectionSourceKey(normalized)}|${targetLanguage}`;
+      translated = await translateOnce(dedupKey, { text: normalized, targetLanguage });
+    } catch (err) {
+      if (!(err instanceof MinimaxServiceError)) throw err;
+      return res.status(502).json({ error: `translation failed: ${err.message}` });
+    }
+    // 临时查询：到此为止，不写入任何译文存储。
+    res.json({
+      text: translated.text,
+      model: translated.model,
+      targetLanguage,
+      parseId,
+      page,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 /* ---------------- 选文与内容块翻译：MiniMax（Issue #8） ---------------- */
 
 /**

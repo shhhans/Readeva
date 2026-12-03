@@ -1,15 +1,10 @@
 import { fetchPageTranslations, requestDeleteTranslation, requestTranslation } from './api.js';
-import { escapeSelector } from './dom-utils.js';
+import { DEFAULT_TARGET_LANGUAGE, LANGUAGE_LABELS, escapeSelector, truncatePreview } from './dom-utils.js';
 import { BLOCKS_CHANGED_EVENT } from './parse-panel.js';
 
-/** 默认目标语言（父规格：翻译默认中文；与服务端默认一致）。 */
-const DEFAULT_TARGET_LANGUAGE = 'zh';
-/** 目标语言代码 → 展示名（未列举的代码原样展示）。 */
-const LANGUAGE_LABELS = { zh: '中文', en: 'English' };
-
 /**
- * 归一化选文文本（与服务端 normalizeSelectionText 一致：NFC + 空白折叠 + 去首尾），
- * 保证客户端推导的复用身份与服务端 sourceKey 命中同一键。
+ * 归一化选文文本（与服务端 normalizeSelectionText 一致：NFC + 空白折叠 + 去首尾）。
+ * 仅用于已保存选文译文的恢复锚点匹配（Issue #55 起新选文查询不落盘）。
  */
 function normalizeSelectionText(text) {
   return String(text ?? '')
@@ -18,30 +13,7 @@ function normalizeSelectionText(text) {
     .trim();
 }
 
-/** sha256 hex（secure context 下 crypto.subtle；不可用时退化为 FNV-1a 本地占位）。 */
-async function sha256Hex(text) {
-  const bytes = new TextEncoder().encode(text);
-  if (window.crypto?.subtle) {
-    try {
-      const digest = await window.crypto.subtle.digest('SHA-256', bytes);
-      return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-    } catch {
-      /* 退化为 FNV */
-    }
-  }
-  let hash = 0x811c9dc5;
-  for (const byte of bytes) {
-    hash ^= byte;
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return `fnv-${hash.toString(16).padStart(8, '0')}`;
-}
-
-/** 原文预览截断（前 60 字符 + …；完整文本在 title 悬浮展示）。 */
-function truncatePreview(text) {
-  const t = String(text ?? '');
-  return t.length > 60 ? `${t.slice(0, 60)}…` : t;
-}
+/** 原文预览截断由共享模块 `web/dom-utils.js` 提供（CODING_STANDARDS §6）。 */
 
 /**
  * 选文与内容块翻译（Issue #8）：右侧主动翻译，译文显示在对应内容旁。
@@ -49,27 +21,26 @@ function truncatePreview(text) {
  * 交互流程：
  * - 内容块：每个可翻译块（标题/段落/列表/表格）右上角有「翻译」按钮，点击翻译
  *   整块；在途请求去重（重复点击不重复翻译）；已有译文时点击直接展开复用；
- * - 选文：右侧内容选中文本 → 工具条「翻译」按钮 → 翻译选中文字（默认中文）；
- * - 译文渲染在来源内容旁（块：紧跟该块；选文：包含选文的块后，找不到时列表末尾），
- *   同块多条译文按来源顺序排列（块译文在前）；每条卡片展示对应原文预览
- *   （前 60 字符 + …，完整文本 title 悬浮），头部标注来源（内容块/选文）、目标语言、
- *   复用状态（已有译文）与引擎模型，可折叠；
+ * - 区域：区域头「翻译」按钮翻译整个区域（Issue #36，行级文字按行边界提取）；
+ * - 译文渲染在来源内容旁（块：紧跟该块；区域：区域节点后，即全部原文之后），
+ *   同块多条译文按来源顺序排列；每条卡片展示对应原文预览与来源标注，可折叠；
  * - 已保存译文可删除（卡片「删除」按钮 → DELETE 接口 → 就地移除，重开不再恢复；
  *   失败就地提示不刷新整页）；
  * - 请求中（loading）与失败状态可见；失败不产生已保存译文（服务端事务式保证），
  *   错误可就地重试；
  * - 打开/翻页/重开后经 GET 取回当前页解析绑定的译文并就地恢复（复用已保存译文）。
  *
+ * Issue #55 起选文的临时查询改由查询浮层负责（不持久化）；本组件保留已保存
+ * 选文译文的恢复与既有块/区域自动保存契约（placeTranslation 兼容旧数据）。
+ *
  * 组件零耦合：仅监听 ParsePanel 的 BLOCKS_CHANGED_EVENT（detail 携带
  * docId/page/parseId）与 #parse-blocks 的点击，不改解析面板内部逻辑。
  */
 export class Translator {
-  constructor({ panel, content, blocks, toolbar, translateButton }) {
+  constructor({ panel, content, blocks }) {
     this.panel = panel;
     this.content = content;
     this.blocksEl = blocks;
-    this.toolbar = toolbar;
-    this.translateButton = translateButton;
     this.docId = null;
     this.page = null;
     this.parseId = null;
@@ -83,12 +54,10 @@ export class Translator {
     this.pending = new Set();
     this.onBlocksChanged = this.onBlocksChanged.bind(this);
     this.onBlocksClick = this.onBlocksClick.bind(this);
-    this.onTranslateButtonClick = this.onTranslateButtonClick.bind(this);
   }
 
   attach() {
     this.blocksEl.addEventListener('click', this.onBlocksClick);
-    this.translateButton.addEventListener('click', this.onTranslateButtonClick);
     this.panel.addEventListener(BLOCKS_CHANGED_EVENT, this.onBlocksChanged);
   }
 
@@ -100,14 +69,9 @@ export class Translator {
     this.page = null;
     this.parseId = null;
     this.lastBoundParseId = null;
-    this.toolbar.hidden = true;
   }
 
   /* ---------------- 事件 ---------------- */
-
-  onTranslateButtonClick() {
-    this.translateSelection().catch(() => {});
-  }
 
   onBlocksClick(event) {
     const button = event.target?.closest?.('.block-translate-button');
@@ -281,55 +245,6 @@ export class Translator {
       });
       if (generation !== this.generation) return;
       this.renderTranslation(translation, { reused });
-    } catch (err) {
-      if (generation !== this.generation) return;
-      this.renderTranslationError(pendingEl, err);
-    } finally {
-      if (generation === this.generation) this.pending.delete(id);
-    }
-  }
-
-  /** 翻译选中文本（默认中文）；消费选区并隐藏工具条。 */
-  async translateSelection() {
-    const selection = window.getSelection();
-    const raw = selection ? selection.toString() : '';
-    // 消费选区（与查词一致：不清除会让工具条重新浮现）。
-    selection?.removeAllRanges?.();
-    this.toolbar.hidden = true;
-    const normalized = normalizeSelectionText(raw);
-    if (!normalized) return;
-    if (!this.docId || this.page == null || !this.parseId) return;
-    const generation = this.generation;
-    const hex = await sha256Hex(normalized);
-    if (generation !== this.generation) return;
-    const id = `selection:${hex}|${DEFAULT_TARGET_LANGUAGE}`;
-    if (this.pending.has(id)) return;
-    if (this.isDone(id)) {
-      const el = this.getTranslationEl(id);
-      if (el) {
-        el.classList.remove('is-collapsed');
-        el.hidden = false;
-      }
-      return;
-    }
-    const pendingEl = this.createTranslationEl({
-      id,
-      sourceKind: 'selection',
-      targetLanguage: DEFAULT_TARGET_LANGUAGE,
-      state: 'loading',
-    });
-    // 重试：同 id 的旧元素（如失败态）替换为新的请求中元素，避免重复。
-    const existing = this.getTranslationEl(id);
-    if (existing) existing.replaceWith(pendingEl);
-    else this.placePending(pendingEl, this.findBlockContaining(normalized), 'selection');
-    this.pending.add(id);
-    try {
-      const { reused, translation } = await requestTranslation(this.docId, this.page, {
-        parseId: this.parseId,
-        source: { kind: 'selection', text: normalized },
-      });
-      if (generation !== this.generation) return;
-      this.renderTranslation(translation, { reused, pendingEl });
     } catch (err) {
       if (generation !== this.generation) return;
       this.renderTranslationError(pendingEl, err);

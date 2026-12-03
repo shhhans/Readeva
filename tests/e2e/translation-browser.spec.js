@@ -11,9 +11,10 @@ const TEST_KEY = 'test-key-123';
 
 /**
  * Issue #8 浏览器级用例（mock MiniMax 固定翻译响应 + mock Docling 固定解析）：
- * 内容块翻译入口与译文展示位置、选文翻译（工具条扩展位）、请求中/失败状态可见、
- * 已有译文直接复用（重复请求零调用 + 复用标注）、重开文档恢复、重启服务恢复、
- * 未配置翻译服务的明确失败反馈。
+ * 内容块翻译入口与译文展示位置、请求中/失败状态可见、已有译文直接复用（重复请求零
+ * 调用 + 复用标注）、重开文档恢复、重启服务恢复、未配置翻译服务的明确失败反馈。
+ * Issue #55 起选文的主动翻译改为查询浮层临时预览（不落盘）；本文件保留已保存
+ * 选文译文的恢复/复用/删除契约（用服务端 API 预置存量选文译文作为数据源）。
  */
 test.describe.configure({ mode: 'serial' });
 
@@ -30,29 +31,6 @@ async function openReader(page, id) {
   await expect(page.locator('#parse-content .parse-block').first()).toBeVisible({
     timeout: 15000,
   });
-}
-
-/**
- * 选中面板里包含指定文本的整个元素（真实浏览器选区；与查词用例同一手法）。
- */
-async function selectPanelText(page, needle) {
-  const selected = await page.evaluate((target) => {
-    const root = document.querySelector('#parse-content');
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!node.textContent.includes(target)) continue;
-      const range = document.createRange();
-      range.selectNodeContents(node.parentElement);
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      document.dispatchEvent(new PointerEvent('pointerup'));
-      return true;
-    }
-    return false;
-  }, needle);
-  expect(selected, `面板中找不到目标文本: ${needle}`).toBe(true);
-  await expect(page.locator('#selection-toolbar')).toBeVisible();
 }
 
 test.beforeAll(async () => {
@@ -79,6 +57,19 @@ test.beforeAll(async () => {
       return (await r.json()).status;
     })
     .toBe('succeeded');
+  // 预置一条已保存选文译文（Issue #55 起选文主动翻译改为临时预览，不再自动保存；
+  // 存量选文译文的恢复/复用/删除契约由这条预置数据覆盖）。
+  const parseId = (await (await fetch(`${service.base}/api/documents/${docId}/pages/1/parse/result`)).json())
+    .parse.parseId;
+  const seeded = await fetch(`${service.base}/api/documents/${docId}/pages/1/translations`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      parseId,
+      source: { kind: 'selection', text: 'The reading position of this document' },
+    }),
+  });
+  expect(seeded.status).toBe(201);
 });
 
 test.afterAll(async () => {
@@ -108,7 +99,8 @@ test('内容块翻译：请求中状态可见 → 译文显示在对应块旁（
   await expect(done.locator('.translation-target')).toHaveText('→ 中文');
   await expect(done.locator('.translation-engine')).toHaveText('MiniMax-M3.1-Flash');
   await expect(done).toHaveAttribute('data-reused', 'false');
-  await expect(page.locator('.translation-reused')).toHaveCount(0);
+  // 本次新翻译无复用标注（预置的存量选文译文不算块译文）。
+  await expect(done.locator('.translation-reused')).toHaveCount(0);
 
   // 位置：译文紧跟 b1 块（显示在对应内容旁）。
   const placed = await page.evaluate(() => {
@@ -121,38 +113,6 @@ test('内容块翻译：请求中状态可见 → 译文显示在对应块旁（
   expect(placed).toBe(true);
   expect(minimax.chatCalls()).toBe(callsBefore + 1);
   minimax.setDelay(0);
-});
-
-test('选文翻译：工具条「翻译」→ 译文显示在包含选文的块旁（标注选文来源）', async ({ page }) => {
-  await openReader(page, docId);
-  await selectPanelText(page, 'The reading position of this document');
-  await page.locator('#translate-selection-button').click();
-
-  const done = page.locator(
-    '.block-translation[data-source-kind="selection"][data-translation-state="done"]',
-  );
-  await expect(done).toBeVisible();
-  await expect(done.locator('.translation-text')).toContainText('【译】The reading position');
-  await expect(done.locator('.translation-source-tag')).toHaveText('选文');
-  await expect(done.locator('.translation-target')).toHaveText('→ 中文');
-  // 消费选区：工具条不再浮现。
-  await expect(page.locator('#selection-toolbar')).toBeHidden();
-
-  // 位置：紧跟包含选文的块 b1（在其块译文之后、b2 之前）。
-  const placed = await page.evaluate(() => {
-    const block = document.querySelector('.parse-block[data-block-id="b1"]');
-    const sel = document.querySelector(
-      '.block-translation[data-source-kind="selection"][data-translation-state="done"]',
-    );
-    if (!block || !sel) return false;
-    let node = block.nextElementSibling;
-    while (node?.classList.contains('block-translation')) {
-      if (node === sel) return true;
-      node = node.nextElementSibling;
-    }
-    return false;
-  });
-  expect(placed).toBe(true);
 });
 
 test('复用：重复点击块翻译按钮直接展示已有译文，翻译服务零调用', async ({ page }) => {
@@ -330,14 +290,13 @@ test('多译文映射：每条译文卡片展示对应原文预览与来源标�
 
   // 选文译文卡片：原文预览 = 服务端落盘的归一化选文源文本（此处选中的是整段，
   // 前 60 字符 + …；完整文本 title 悬浮）。选文卡片携带完整源文本（删除请求回传重算键）。
-  const fullSelection =
-    'The reading position of this document is stored per content identity, so renaming the file does not change its identity in the library.';
-  await expect(selCard.locator('.translation-source-preview')).toHaveText(
-    '原文：The reading position of this document is stored per content …',
-  );
-  await expect(selCard.locator('.translation-source-preview')).toHaveAttribute('title', fullSelection);
+  // 选文译文卡片：原文预览 = 服务端落盘的归一化选文源文本（预置短选文，无截断；
+  // 完整文本 title 悬浮）。选文卡片携带完整源文本（删除请求回传重算键）。
+  const seededSelection = 'The reading position of this document';
+  await expect(selCard.locator('.translation-source-preview')).toHaveText(`原文：${seededSelection}`);
+  await expect(selCard.locator('.translation-source-preview')).toHaveAttribute('title', seededSelection);
   await expect(selCard.locator('.translation-source-tag')).toHaveText('选文');
-  await expect(selCard).toHaveAttribute('data-source-text', fullSelection);
+  await expect(selCard).toHaveAttribute('data-source-text', seededSelection);
 });
 
 test('删除译文：删除按钮 → 译文就地消失 → 重开不恢复', async ({ page }) => {

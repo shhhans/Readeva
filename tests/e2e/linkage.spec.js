@@ -18,7 +18,15 @@ let service;
 
 test.beforeAll(async () => {
   mock = await startMockDocling({ byPage: { 1: LINKAGE_DOC, 2: BROKEN_DOC, 3: PAGE3_DOC } });
-  service = await startService({ env: { READEVA_DOCLING_URL: mock.base } });
+  service = await startService({
+    env: {
+      READEVA_DOCLING_URL: mock.base,
+      // Issue #55：点击解析原文词句会触发整词查询（词典未准备 → LLM 回退）；
+      // 本文件不验证查询，指向不可达端口避免任何真实上游调用（立即连接失败）。
+      READEVA_MINIMAX_BASE_URL: 'http://127.0.0.1:9/v1',
+      MINIMAX_API_KEY: 'test-key',
+    },
+  });
 });
 
 test.afterAll(async () => {
