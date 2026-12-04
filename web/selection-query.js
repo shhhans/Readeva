@@ -126,9 +126,9 @@ function composeNoteResultText(payload) {
  * - 会话缓存：仅当前文档本次打开期间有效，按查询类型、原文、句子上下文、
  *   解析身份与影响结果的配置（目标语言/引擎模型）完整匹配复用；失败不作成功
  *   缓存；切文档/重开文档后缓存结束生命周期；
- * - 临时查询：查词与翻译预览不产生持久阅读产物、不插入保存结果块；成功的单词查词
- *   结果可经「保存释义」显式保存为持久产物（Issue #56，经面板根事件交由保存产物
- *   组件就地挂载/定位；保存失败可重试）。
+ * - 临时查询：查词与翻译预览不产生持久阅读产物、不插入保存结果块；成功的查询结果
+ *   可显式保存为持久产物（Issue #56 单词释义「保存释义」；Issue #57 选文译文
+ *   「保存译文」，经面板根事件交由保存产物组件就地挂载/定位；保存失败可重试）。
  *
  * 与选择引擎经面板根上的 DOM CustomEvent 通信（WORD_SELECTION_QUERY_EVENT /
  * WORD_SELECTION_CLEAR_EVENT），组件零直接耦合。
@@ -475,13 +475,13 @@ export class SelectionQuery {
   /* ---------------- 保存产物（Issue #56） ---------------- */
 
   /**
-   * 保存动作（Issue #56）：仅成功的单词查词结果提供「保存释义」入口（浮层头部，
-   * 不增加结果区高度）。失败态、加载态与选文翻译预览（临时查询）不提供——未保存
-   * 的预览不成为持久结果。
+   * 保存动作（Issue #56，Issue #57 复用于选文译文）：成功的查词结果提供「保存释义」、
+   * 成功的选文译文预览提供「保存译文」入口（浮层头部，不增加结果区高度）。失败态与
+   * 加载态不提供——未保存的预览不成为持久结果。
    */
   renderSaveAction(descriptor) {
     const payload = descriptor ? this.cache.get(descriptor.key) : null;
-    const resultText = descriptor?.kind === 'lookup' ? composeNoteResultText(payload) : '';
+    const resultText = this.composeSaveText(descriptor, payload);
     if (!descriptor || !resultText || !descriptor.anchorUnitId) {
       this.el.save.hidden = true;
       this.el.save.disabled = false;
@@ -491,8 +491,21 @@ export class SelectionQuery {
     }
     this.el.save.hidden = false;
     this.el.save.disabled = false;
-    this.el.save.textContent = '保存释义';
+    this.el.save.textContent = descriptor.kind === 'translate' ? '保存译文' : '保存释义';
     this.setSaveStatus('');
+  }
+
+  /**
+   * 保存入口的结果内容（参与产物身份）：查词取释义组合文本，选文译文取翻译文本；
+   * 无法取得结果文本时返回空串（不提供保存入口）。
+   */
+  composeSaveText(descriptor, payload) {
+    if (!descriptor || !payload) return '';
+    if (descriptor.kind === 'lookup') return composeNoteResultText(payload);
+    if (descriptor.kind === 'translate') {
+      return typeof payload.text === 'string' ? payload.text.trim() : '';
+    }
+    return '';
   }
 
   setSaveStatus(text, { error = false } = {}) {
@@ -502,33 +515,42 @@ export class SelectionQuery {
   }
 
   /**
-   * 显式保存当前查词结果（Issue #56）：产物身份由服务端按原文与结果内容计算。
-   * 保存成功后经面板根事件通知产物层就地挂载；重复保存定位已有块、保持原插入
-   * 位置；失败就地提示且按钮恢复可重试（保存失败可重试）。
+   * 显式保存当前查询结果（Issue #56 单词释义；Issue #57 选文译文）：产物身份由服务端
+   * 按原文与结果内容计算。保存成功后经面板根事件通知产物层就地挂载；重复保存定位
+   * 已有块、保持原插入位置；失败就地提示且按钮恢复可重试（保存失败可重试）。
    */
   async saveCurrent() {
     const descriptor = this.current;
-    if (!descriptor || descriptor.kind !== 'lookup' || !this.open) return;
+    if (!descriptor || !this.open) return;
     if (!this.docId || this.page == null || !this.parseId) return;
     const payload = this.cache.get(descriptor.key);
-    const resultText = composeNoteResultText(payload);
+    const resultText = this.composeSaveText(descriptor, payload);
     if (!resultText || !descriptor.anchorUnitId) return;
+    // 保存载荷按查询种类组装：查词（原文=单词、kind 按来源）；选文译文（原文=选文、
+    // kind='translation'，目标语言为展示注记）。身份均由服务端按原文+结果计算。
+    const isTranslate = descriptor.kind === 'translate';
+    const body = {
+      parseId: this.parseId,
+      sourceText: isTranslate ? descriptor.text : descriptor.word,
+      resultText,
+      kind: isTranslate ? 'translation' : payload.source === 'dictionary' ? 'dictionary' : 'llm',
+      model: isTranslate
+        ? (payload.model ?? null)
+        : payload.source === 'llm'
+          ? (payload.model ?? null)
+          : null,
+      targetLanguage: isTranslate ? (payload.targetLanguage ?? DEFAULT_TARGET_LANGUAGE) : null,
+      anchorUnitId: descriptor.anchorUnitId,
+      sourceRanges: descriptor.ranges.map((range) => ({
+        unitId: range.unitId,
+        textStart: range.textStart,
+        textEnd: range.textEnd,
+      })),
+    };
     this.el.save.disabled = true;
     this.setSaveStatus('保存中…');
     try {
-      const response = await requestSaveWordNote(this.docId, this.page, {
-        parseId: this.parseId,
-        word: descriptor.word,
-        resultText,
-        kind: payload.source === 'dictionary' ? 'dictionary' : 'llm',
-        model: payload.source === 'llm' ? (payload.model ?? null) : null,
-        anchorUnitId: descriptor.anchorUnitId,
-        sourceRanges: descriptor.ranges.map((range) => ({
-          unitId: range.unitId,
-          textStart: range.textStart,
-          textEnd: range.textEnd,
-        })),
-      });
+      const response = await requestSaveWordNote(this.docId, this.page, body);
       const note = response?.note;
       if (note?.id) {
         // 产物层据事件就地挂载/定位（跨面板零耦合：DOM CustomEvent）。
@@ -542,7 +564,9 @@ export class SelectionQuery {
       if (response?.duplicated === true) {
         this.setSaveStatus('已保存过：已定位原有结果块');
       } else {
-        this.setSaveStatus('已保存：结果块位于来源原文下方');
+        this.setSaveStatus(
+          isTranslate ? '已保存：译文块位于最后一个被选单元下方' : '已保存：结果块位于来源原文下方',
+        );
       }
     } catch (err) {
       // 保存失败可重试：按钮恢复可用，错误就地展示。

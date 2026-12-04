@@ -245,8 +245,15 @@ export function validateBundle(bundle) {
             throw new BundleError(`${itemCtx}.${field} 非法`);
           }
         }
-        if (item.kind !== 'dictionary' && item.kind !== 'llm') {
+        if (item.kind !== 'dictionary' && item.kind !== 'llm' && item.kind !== 'translation') {
           throw new BundleError(`${itemCtx}.kind 非法`);
+        }
+        if (
+          item.targetLanguage !== undefined &&
+          item.targetLanguage !== null &&
+          (typeof item.targetLanguage !== 'string' || item.targetLanguage.trim().length > 32)
+        ) {
+          throw new BundleError(`${itemCtx}.targetLanguage 非法`);
         }
         if (
           item.model !== undefined &&

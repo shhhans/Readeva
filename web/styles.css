@@ -634,6 +634,13 @@ dialog h2 { font-size: 16px; margin: 0 0 14px; }
 
 #parse-content .q-word:hover { background: var(--sand-hover); }
 
+/*
+ * 来源关联高亮（Issue #57）：悬停保存产物块时，其来源范围的词 span 呈现暖砂临时
+ * 关联底色（与悬浮同色 --sand-hover #F7F0DF）。规则置于拖选预览/选中态之前：
+ * 同一词既是来源关联又是当前有效选区时，选中色优先（关联高亮不覆盖选中态）。
+ */
+.q-word.q-linked-source { background: var(--sand-hover); }
+
 .q-word.q-preview { background: var(--sand-selected); }
 
 .q-word.q-selected {

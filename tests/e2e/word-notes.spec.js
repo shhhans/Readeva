@@ -293,7 +293,9 @@ test('同文不同答案并存：重开后新解释保存为第二块，位于�
   await expect(secondCard.locator('.word-note-text')).toContainText('【释】alternate explanation');
 });
 
-test('仅成功结果可保存：查询失败与选文翻译预览均无保存入口，不产生持久产物', async ({ page }) => {
+test('仅成功结果可保存：查询失败无保存入口；选文预览提供保存译文入口且未保存不产生持久产物', async ({
+  page,
+}) => {
   await openReader(page);
   // 查询失败态：无保存入口。
   minimax.setBehavior([{ mode: 'failure', httpStatus: 500, message: 'mock upstream down' }]);
@@ -306,11 +308,13 @@ test('仅成功结果可保存：查询失败与选文翻译预览均无保存�
   }
   await page.keyboard.press('Escape');
 
-  // 选文翻译预览（Issue #55 临时查询）：保存入口不属于本轮范围（后续选文译文复用契约）。
+  // 选文翻译预览（Issue #57 起）：提供「保存译文」显式保存入口；未保存前仍不产生持久产物
+  //（保存闭环由 selection-save.spec.js 全流程覆盖）。
   const before = await pageNotes();
   await dragWordTo(page, 'layout', 'regions');
   await expect(page.locator('#qp-result .translation-text')).toHaveText('【译】layout regions');
-  await expect(page.locator('#qp-save')).toBeHidden();
+  await expect(page.locator('#qp-save')).toBeVisible();
+  await expect(page.locator('#qp-save')).toHaveText('保存译文');
   await page.keyboard.press('Escape');
   expect(await pageNotes(1)).toEqual(before);
   await expect(page.locator('.word-note')).toHaveCount(2);

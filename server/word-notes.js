@@ -6,17 +6,17 @@ import { readJson, writeFileAtomic, removePath } from './fs-utils.js';
 export const WORD_NOTES_SCHEMA_VERSION = 1;
 /** 原文/结果文本上限（字符）：与选文同量级，契约可直接复用于后续选文译文保存。 */
 export const MAX_WORD_NOTE_TEXT_LENGTH = 20_000;
-/** 查询结果来源种类（展示标注；不参与产物内容身份）。 */
-export const WORD_NOTE_KINDS = new Set(['dictionary', 'llm']);
-/** 来源范围条目上限：单词查询为 1，契约预留跨单元组合范围（后续选文复用）。 */
+/** 查询结果来源种类（展示标注；不参与产物内容身份）。Issue #57 起含选文译文（translation）。 */
+export const WORD_NOTE_KINDS = new Set(['dictionary', 'llm', 'translation']);
+/** 来源范围条目上限：单词查询为 1，选文译文为跨单元组合范围（Issue #57 起复用）。 */
 export const MAX_WORD_NOTE_RANGES = 64;
 /** 文字单元/内容块 id 形态（与译文 blockId/regionId 同规则）。 */
 export const WORD_NOTE_ID_PART_PATTERN = /^[\w.-]{1,64}$/;
 
 /**
- * 来源范围校验（Issue #56）：每条 { unitId, textStart, textEnd }，unitId 形态与
- * 块/区域 id 同规则，起点/终点为非负整数且起点 ≤ 终点。范围是关联信息，不参与
- * 产物内容身份。合法返回归一化数组（无范围时为空数组），非法返回 null。
+ * 来源范围校验（Issue #56，Issue #57 选文译文复用）：每条 { unitId, textStart, textEnd }，
+ * unitId 形态与块/区域 id 同规则，起点/终点为非负整数且起点 ≤ 终点。范围是关联信息，
+ * 不参与产物内容身份。合法返回归一化数组（无范围时为空数组），非法返回 null。
  */
 export function validateWordNoteSourceRanges(ranges) {
   if (ranges === undefined || ranges === null) return [];
@@ -51,8 +51,8 @@ export function noteIdentity(sourceText, resultText) {
 }
 
 /**
- * 保存产物存储（Issue #56）：以「文档身份 + 页解析身份（parseId）」为单位持久
- * 保存单词释义等显式保存的阅读产物。
+ * 保存产物存储（Issue #56，Issue #57 起复用于选文译文）：以「文档身份 + 页解析身份
+ * （parseId）」为单位持久保存显式保存的阅读产物（单词释义与选文译文）。
  *
  * - 落盘路径 `word-notes/<docId>/<parseId>.json`：一个 parseId 一个文件，产物与
  *   解析身份天然绑定；页解析被替换（新 parseId）后旧产物不再出现在查询结果里，

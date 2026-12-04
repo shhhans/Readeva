@@ -255,8 +255,7 @@ test.describe('参数校验与解析绑定', () => {
         .status,
     ).toBe(400);
     expect(
-      (await saveNote({ parseId, word: 'cabin', resultText: 'x', kind: 'translation', anchorUnitId: 't5' }))
-        .status,
+      (await saveNote({ parseId, word: 'cabin', resultText: 'x', kind: 'nope', anchorUnitId: 't5' })).status,
     ).toBe(400);
     expect(
       (await saveNote({ word: 'cabin', resultText: 'x', kind: 'dictionary', anchorUnitId: 't5' })).status,
@@ -860,6 +859,179 @@ test.describe('产物内容身份重算：导入不接受身份不一致的产�
       expect(savedBody.note.id).toBe(sample.id);
       const listRes = await fetch(`${target.base}/api/documents/${targetDocId}/pages/1/word-notes`);
       expect((await listRes.json()).notes).toHaveLength(page1.wordNotes.length);
+    } finally {
+      await stopService(target);
+      await localDocling.close();
+    }
+  });
+});
+
+test.describe('选文译文保存（Issue #57）：复用保存产物契约', () => {
+  // 串行前置：主服务第 1 页已解析（parseId 为重导入后当前身份），既有产物集合
+  // 来自前序用例；本组用例均以自身原文/结果身份断言，不依赖具体计数。
+
+  test('保存选文译文：kind=translation 201，sourceText 规范字段（word 别名等价），targetLanguage 注记落盘', async () => {
+    const sourceText = 'The document is stored per content identity';
+    const resultText = '【译】文档按内容身份存储';
+    const res = await saveNote({
+      parseId,
+      sourceText,
+      resultText,
+      kind: 'translation',
+      model: 'MiniMax-M3.1-Flash',
+      targetLanguage: 'zh',
+      anchorUnitId: 'b2',
+      sourceRanges: [{ unitId: 'b2', textStart: 0, textEnd: 20 }],
+    });
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body.saved).toBe(true);
+    expect(body.duplicated).toBeUndefined();
+    const note = body.note;
+    expect(note.id).toBe(expectedIdentity(sourceText, resultText));
+    expect(note.sourceText).toBe(sourceText);
+    expect(note.resultText).toBe(resultText);
+    expect(note.kind).toBe('translation');
+    expect(note.model).toBe('MiniMax-M3.1-Flash');
+    expect(note.targetLanguage).toBe('zh');
+    expect(note.anchorUnitId).toBe('b2');
+    expect(note.sourceRanges).toEqual([{ unitId: 'b2', textStart: 0, textEnd: 20 }]);
+
+    // word 别名（#56 单词释义既有字段）与 sourceText 等价：同原文同结果命中同一产物。
+    const alias = await saveNote({
+      parseId,
+      word: sourceText,
+      resultText,
+      kind: 'translation',
+      anchorUnitId: 'b3',
+    });
+    expect(alias.status).toBe(200);
+    expect((await alias.json()).duplicated).toBe(true);
+    expect((await listNotes()).body.notes.filter((n) => n.id === note.id)).toHaveLength(1);
+  });
+
+  test('身份不含查询类型：译文与释义同原文同结果跨种类命中同一产物（kind 仅展示标注）', async () => {
+    const first = await saveNote({
+      parseId,
+      sourceText: 'cross kind source',
+      resultText: '【译】same content result',
+      kind: 'translation',
+      anchorUnitId: 'b2',
+    });
+    expect(first.status).toBe(201);
+    expect((await first.json()).note.kind).toBe('translation');
+    // 同原文同结果改以单词释义种类保存：身份一致 → duplicated，保留首次种类。
+    const second = await saveNote({
+      parseId,
+      word: 'cross kind source',
+      resultText: '【译】same content result',
+      kind: 'dictionary',
+      anchorUnitId: 'b3',
+    });
+    expect(second.status).toBe(200);
+    const body = await second.json();
+    expect(body.duplicated).toBe(true);
+    expect(body.note.id).toBe(expectedIdentity('cross kind source', '【译】same content result'));
+    expect(body.note.kind).toBe('translation');
+  });
+
+  test('选文译文可并存：同原文不同结果 / 不同原文同结果各自成块', async () => {
+    const first = await saveNote({
+      parseId,
+      sourceText: 'same source different results',
+      resultText: '【译】第一版译文',
+      kind: 'translation',
+      anchorUnitId: 'b2',
+    });
+    expect(first.status).toBe(201);
+    const second = await saveNote({
+      parseId,
+      sourceText: 'same source different results',
+      resultText: '【译】第二版译文',
+      kind: 'translation',
+      anchorUnitId: 'b3',
+    });
+    expect(second.status).toBe(201);
+    const third = await saveNote({
+      parseId,
+      sourceText: 'another selection text',
+      resultText: '【译】第二版译文',
+      kind: 'translation',
+      anchorUnitId: 'b2',
+    });
+    expect(third.status).toBe(201);
+    const ids = (await listNotes()).body.notes.map((n) => n.id);
+    expect(ids).toContain(expectedIdentity('same source different results', '【译】第一版译文'));
+    expect(ids).toContain(expectedIdentity('same source different results', '【译】第二版译文'));
+    expect(ids).toContain(expectedIdentity('another selection text', '【译】第二版译文'));
+  });
+
+  test('成果包含 kind=translation 产物：导出→导入第二服务恢复同身份锚点范围；非法 kind/targetLanguage 400 零写入', async () => {
+    // 跨单元范围（两个 unitId）与锚点（正文顺序最后被选单元 t6）随产物导出导入。
+    const ranges = [
+      { unitId: 't5', textStart: 0, textEnd: 10 },
+      { unitId: 't6', textStart: 0, textEnd: 8 },
+    ];
+    const saved = await saveNote({
+      parseId,
+      sourceText: 'layout regions',
+      resultText: '【译】layout regions',
+      kind: 'translation',
+      model: 'MiniMax-M3.1-Flash',
+      targetLanguage: 'zh',
+      anchorUnitId: 't6',
+      sourceRanges: ranges,
+    });
+    expect(saved.status).toBe(201);
+    const translationNoteId = (await saved.json()).note.id;
+    expect(translationNoteId).toBe(expectedIdentity('layout regions', '【译】layout regions'));
+
+    const bundleRes = await fetch(`${service.base}/api/documents/${docId}/bundle`);
+    expect(bundleRes.status).toBe(200);
+    const bundle = await bundleRes.json();
+    const page1 = bundle.pages.find((p) => p.page === 1);
+    const exported = page1.wordNotes.find((n) => n.id === translationNoteId);
+    expect(exported.kind).toBe('translation');
+    expect(exported.sourceRanges).toEqual(ranges);
+    expect(exported.targetLanguage).toBe('zh');
+
+    const localDocling = await startMockDocling({});
+    const target = await startService({
+      env: { READEVA_DOCLING_URL: localDocling.base, MINIMAX_API_KEY: '' },
+    });
+    try {
+      const imp = await fetch(`${target.base}/api/documents/import`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/pdf', 'x-filename': 'sample-a.pdf' },
+        body: fs.readFileSync(FIXTURE_A),
+      });
+      const targetDocId = (await imp.json()).document.id;
+      const apply = (payload) =>
+        fetch(`${target.base}/api/documents/${targetDocId}/bundle/import?mode=overwrite`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+      expect((await apply(bundle)).status).toBe(200);
+      const notesRes = await fetch(`${target.base}/api/documents/${targetDocId}/pages/1/word-notes`);
+      const notes = (await notesRes.json()).notes;
+      const restored = notes.find((n) => n.id === translationNoteId);
+      expect(restored.kind).toBe('translation');
+      expect(restored.anchorUnitId).toBe('t6');
+      expect(restored.sourceRanges).toEqual(ranges);
+      expect(restored.targetLanguage).toBe('zh');
+
+      // 错配不接纳：kind 非法 / targetLanguage 非法 → 400；零写入（集合不变）。
+      const badKind = JSON.parse(JSON.stringify(bundle));
+      badKind.pages[0].wordNotes.find((n) => n.id === translationNoteId).kind = 'nonsense';
+      expect((await apply(badKind)).status).toBe(400);
+      const badTarget = JSON.parse(JSON.stringify(bundle));
+      badTarget.pages[0].wordNotes.find((n) => n.id === translationNoteId).targetLanguage = 42;
+      expect((await apply(badTarget)).status).toBe(400);
+      const afterRes = await fetch(`${target.base}/api/documents/${targetDocId}/pages/1/word-notes`);
+      const after = (await afterRes.json()).notes;
+      expect(after).toHaveLength(notes.length);
+      expect(after.find((n) => n.id === translationNoteId)).toBeTruthy();
     } finally {
       await stopService(target);
       await localDocling.close();

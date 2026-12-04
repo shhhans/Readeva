@@ -1171,13 +1171,17 @@ app.delete('/api/documents/:id/pages/:page/translations', async (req, res, next)
 
 /* ---------------- 保存产物：单词释义（Issue #56） ---------------- */
 
-// 显式保存查询结果（Issue #56）：仅成功结果由客户端显式保存；未保存的预览不成为
-// 持久结果。产物身份 = noteIdentity(sourceText, resultText)（SHA-256，仅由原文与
-// 结果内容的确定无歧义编码产生——不含位置/锚点、时间与查询类型）；同一保存集合
-// 内相同身份只有一块：重复保存 200 duplicated 返回原块（保留原插入位置），原文
-// 或结果不同可并存（含同文不同答案）。
+// 显式保存查询结果（Issue #56，Issue #57 起复用于选文译文）：仅成功结果由客户端显式
+// 保存；未保存的预览不成为持久结果。产物身份 = noteIdentity(sourceText, resultText)
+// （SHA-256，仅由原文与结果内容的确定无歧义编码产生——不含位置/锚点、时间与查询
+// 类型）；同一保存集合内相同身份只有一块：重复保存 200 duplicated 返回原块（保留
+// 原插入位置），原文或结果不同可并存（含同文不同答案），跨种类同内容同身份。
+// - 原文内容规范字段为 sourceText（选文译文传选文文本）；word 为 #56 单词释义的
+//   既有字段别名，两者同时提供时以 sourceText 为准。
+// - kind：'dictionary' | 'llm' | 'translation'（展示标注，不参与身份）；targetLanguage
+//   为可选展示注记（选文译文默认中文）。
 // - 201 { saved:true, note } 新产物落盘；200 { saved:false, duplicated:true, note } 命中已有产物；
-// - 400 非法参数（缺 word/结果/kind/parseId、锚点或范围非法、超长）；404 未知文档；
+// - 400 非法参数（缺原文/结果/kind/parseId、锚点或范围非法、超长）；404 未知文档；
 // - 409 parseId 与当前页解析不一致（含解析不可用/已替换）。
 app.post('/api/documents/:id/pages/:page/word-notes', async (req, res, next) => {
   try {
@@ -1191,10 +1195,13 @@ app.post('/api/documents/:id/pages/:page/word-notes', async (req, res, next) => 
     const body = req.body ?? {};
     const parseId = typeof body.parseId === 'string' ? body.parseId.trim() : '';
     if (!parseId) return res.status(400).json({ error: 'parseId is required' });
-    const word = typeof body.word === 'string' ? body.word.trim() : '';
-    if (!word) return res.status(400).json({ error: 'word is required' });
-    if (word.length > MAX_WORD_NOTE_TEXT_LENGTH) {
-      return res.status(400).json({ error: `word exceeds ${MAX_WORD_NOTE_TEXT_LENGTH} characters` });
+    // 原文内容：sourceText 规范字段，word 为既有别名（同时提供时以 sourceText 为准）。
+    const rawSourceText =
+      typeof body.sourceText === 'string' ? body.sourceText : typeof body.word === 'string' ? body.word : '';
+    const sourceText = rawSourceText.trim();
+    if (!sourceText) return res.status(400).json({ error: 'sourceText is required' });
+    if (sourceText.length > MAX_WORD_NOTE_TEXT_LENGTH) {
+      return res.status(400).json({ error: `sourceText exceeds ${MAX_WORD_NOTE_TEXT_LENGTH} characters` });
     }
     const resultText = typeof body.resultText === 'string' ? body.resultText.trim() : '';
     if (!resultText) return res.status(400).json({ error: 'resultText is required' });
@@ -1203,7 +1210,7 @@ app.post('/api/documents/:id/pages/:page/word-notes', async (req, res, next) => 
     }
     const kind = typeof body.kind === 'string' ? body.kind.trim() : '';
     if (!WORD_NOTE_KINDS.has(kind)) {
-      return res.status(400).json({ error: 'kind must be "dictionary" or "llm"' });
+      return res.status(400).json({ error: 'kind must be "dictionary", "llm" or "translation"' });
     }
     let model = null;
     if (body.model !== undefined && body.model !== null) {
@@ -1211,6 +1218,14 @@ app.post('/api/documents/:id/pages/:page/word-notes', async (req, res, next) => 
         return res.status(400).json({ error: 'model is invalid' });
       }
       model = body.model.trim();
+    }
+    // 目标语言注记（Issue #57 选文译文默认中文）：展示标注，不参与产物内容身份。
+    let targetLanguage = null;
+    if (body.targetLanguage !== undefined && body.targetLanguage !== null) {
+      if (typeof body.targetLanguage !== 'string' || body.targetLanguage.trim().length > 32) {
+        return res.status(400).json({ error: 'targetLanguage is invalid' });
+      }
+      targetLanguage = body.targetLanguage.trim();
     }
     const anchorUnitId = typeof body.anchorUnitId === 'string' ? body.anchorUnitId.trim() : '';
     if (!WORD_NOTE_ID_PART_PATTERN.test(anchorUnitId)) {
@@ -1235,7 +1250,7 @@ app.post('/api/documents/:id/pages/:page/word-notes', async (req, res, next) => 
     // 防污染 + 删除联动（Issue #11）：最终校验与写入按文档串行（与删除标记互斥）——
     // 文档已删除的在途保存直接丢弃（不写产物、不建目录，不重建被删除成果）；
     // 落盘前复核 parseId 仍与当前页解析一致。
-    const noteId = noteIdentity(word, resultText);
+    const noteId = noteIdentity(sourceText, resultText);
     const outcome = await library.withDocLock(doc.id, async () => {
       if (!library.getDocument(doc.id)) return { deleted: true };
       const latest = parseStore.getRecord(doc.id, page);
@@ -1251,10 +1266,11 @@ app.post('/api/documents/:id/pages/:page/word-notes', async (req, res, next) => 
         documentId: doc.id,
         parseId,
         page,
-        sourceText: word,
+        sourceText,
         resultText,
         kind,
         model,
+        targetLanguage,
         anchorUnitId,
         sourceRanges,
         createdAt: new Date().toISOString(),
