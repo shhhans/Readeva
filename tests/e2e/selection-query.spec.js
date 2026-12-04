@@ -620,14 +620,19 @@ test('解析不可用查词：浮层 409 明确提示 + 重试恢复（主流程
 
   // 重新解析恢复解析成果（相同内容 → parseId 不变）。点击浮层外按钮会先关闭浮层
   //（预期的浮层交互）；解析恢复后重新选择即恢复正常查词（主流程不受阻断）。
+  // 恢复等待以服务端真值为准：记录删除期间 UI 条目仍显示删除前遗留的陈旧
+  // succeeded，不能作准（重解析完成前点击查词会再次 409，形成间歇性误报）；
+  // GET parse 在记录缺失时只返回 idle，不会提前命中 succeeded。轮询到 succeeded
+  // 后再核对 UI 状态条目同步翻转。
   await page.locator('.parse-entry-reparse').click();
-  // 等待服务端解析记录真实恢复：状态条目在删除期间仍显示旧 succeeded，不能作准
-  //（负载下重解析完成前点击查词会再次 409，形成间歇性误报）。
   await expect
-    .poll(async () => {
-      const r = await fetch(`${service.base}/api/documents/${docId}/pages/4/parse`);
-      return (await r.json()).status;
-    })
+    .poll(
+      async () => {
+        const res = await fetch(`${service.base}/api/documents/${docId}/pages/4/parse`);
+        return (await res.json()).status;
+      },
+      { timeout: 15000 },
+    )
     .toBe('succeeded');
   await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
     timeout: 15000,
