@@ -25,6 +25,7 @@
 - 阅读位置按文档保存在 `progress/<sha256>.json`，变化后立即原子写入；服务端为真源，客户端打开文档时从服务取回恢复。
 - **页解析（Issue #3）按「文档身份 + 页码」保存在 `parses/<sha256>/page-N.json`**：记录解析身份（`parseId`，对内容块做 SHA-256，内容不变则身份不变）、按阅读顺序的内容块（结构、文字、资源、可用位置）及元信息/失败原因；服务重启后直接取回，不重新解析。
 - **译文（Issue #8）按「文档身份 + 页解析身份」保存在 `translations/<sha256>/<parseId>.json`**：每条译文绑定来源（块 id 或归一化选文 sha256）与目标语言；翻译完成自动持久保存（事务式：成功才写入），服务重启后直接取回；页解析被替换（新 parseId）后旧译文不再出现在查询结果里，**旧 parseId 的译文文件由重新解析的替换流程真删（Issue #9）**。
+- **保存产物（Issue #56）按「文档身份 + 页解析身份」保存在 `word-notes/<sha256>/<parseId>.json`**：每条产物是用户显式保存的查词结果（原文内容 + 结果内容 + 来源范围 + 插入锚点 + 展示标注），内容身份 = SHA-256(JSON 序列化 [原文, 结果])，不含位置/锚点/时间/查询类型；同一保存集合内相同身份只有一块，重复保存返回原块与原插入位置；服务重启后直接取回；页解析被替换后旧绑定文件由替换流程真删（与译文同一替换语义），文档删除随成果目录移除；来源种类（词典/LLM）与引擎仅为展示标注，不参与身份。
 
 JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename 可能因文件句柄冲突抛 EPERM/EBUSY，实现中带有限重试（`server/fs-utils.js`）。
 
@@ -81,6 +82,9 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 | GET | `/api/dictionary/lookup?word=…` | **选词查词**（Issue #7）：ECDICT 离线英汉词条查询；200 `{ entry }`（词条/音标/中英释义/词性/柯林斯/牛津/考试标签/词频/词形变化）；未收录 404 `{error:"entry not found"}`；词典数据未准备 503；非法参数（缺 word/仅空白/超长）400 |
 | POST | `/api/documents/:id/pages/:page/word-lookup` | **整词查词（含 LLM 回退）**（Issue #55，临时查询不落盘）：`{ word, context?, parseId }` → 词典命中 200 `{ source:'dictionary', entry, license, dataSources }`（不调用 LLM）；未收录/词典故障自动回退带所在句子上下文的 LLM 解释 200 `{ source:'llm', explanation, model, dictionaryError }`（dictionaryError 仅词典故障时非空）；LLM 失败 502；未配置 503；400 非法参数（缺 word/仅空白/超长/缺 parseId）；409 parseId 不一致；404 未知文档 |
 | POST | `/api/documents/:id/pages/:page/selection-preview` | **选文翻译预览**（Issue #55，临时查询不落盘）：`{ parseId, text, targetLanguage? }` → 200 `{ text, model, targetLanguage, parseId, page }`（默认中文；不写入任何译文存储，与持久译文请求共用上游在途去重）；参数校验与 409/404/503/502 语义与 POST translations 同 |
+| POST | `/api/documents/:id/pages/:page/word-notes` | **显式保存查词结果**（Issue #56）：`{ parseId, word, resultText, kind: 'dictionary'|'llm', model?, anchorUnitId, sourceRanges? }` → 201 `{ saved:true, note }` 新产物落盘 / 200 `{ saved:false, duplicated:true, note }` 命中已有产物（返回原块与原插入位置）；产物身份 = SHA-256(JSON 序列化 [原文, 结果])（不含位置/锚点/时间/查询类型）；400 非法参数（缺 word/结果/kind/parseId、锚点或范围非法、超长 20k）；404 未知文档；409 parseId 与当前页解析不一致 |
+| GET | `/api/documents/:id/pages/:page/word-notes` | **取回当前页解析绑定的全部保存产物**（Issue #56）：`{ page, parseId, notes[] }`（保存顺序）；未解析/解析失败时 `{ parseId: null, notes: [] }`；页解析被替换后旧产物不再出现 |
+| DELETE | `/api/documents/:id/pages/:page/word-notes/:noteId` | **删除保存产物**（Issue #56，逐块删除）：parseId 取 query 参数（body 兑底，CODING_STANDARDS §7）→ 200 `{ deleted:true, note }`；404 产物不存在；409 parseId 不一致；400 身份/参数非法 |
 | GET | `/api/translate/service` | **翻译服务可用性**（Issue #8）：`{ configured, model, defaultTargetLanguage }`（model 固定 `MiniMax-M3.1-Flash`；不含地址/密钥） |
 | POST | `/api/documents/:id/pages/:page/translations` | **翻译请求**（Issue #8，选文/内容块 → 译文；Issue #36 增加整个区域）：`{ parseId, source: { kind: 'block', blockId } \| { kind: 'region', regionId } \| { kind: 'selection', text }, targetLanguage? }`；200 `{ reused: true }` 已有译文直接复用；201 `{ reused: false }` 新翻译完成并自动保存；409 parseId 与当前页解析不一致（含解析替换期间的在途响应——不写入新解析）；400 非法参数（缺 parseId/来源、选文超长、块/区域不存在或无文本、无布局数据）；404 未知文档；503 未配置密钥；502 翻译失败（失败不写入任何译文） |
 | GET | `/api/documents/:id/pages/:page/translations` | **取回当前页解析绑定的全部译文**（Issue #8）：`{ page, parseId, translations[] }`；译文按 parseId 读取——页解析被替换后旧译文不再出现；未解析/解析失败时 `{ parseId: null, translations: [] }` |
@@ -145,7 +149,18 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 - **数据准备（Hans 执行）**：`scripts/build-dictionary.mjs` 从 ECDICT 的 `ecdict.csv`（仓库单文件约 63MB）一次性构建到 `<数据目录>/dict/ecdict`（可用 `--ecdict-dir` / `READEVA_ECDICT_DIR` 覆盖）。产物 3 个文件：`ecdict.words.bin`（按小写键 UTF-8 字节序排序的内存索引，记录 `[keyLen u8][key][offset u32][length u32]`）、`ecdict.entries.jsonl`（每行一个词条 JSON，与索引同序）、`manifest.json`（来源、许可声明、统计，最后写入作完整性标记）。构建整体先写临时目录再原子换入，中断不残留半成品；同键（小写）去重保留首现词条；构建时把 ECDICT 字段内的字面 `\n` 行分隔符转换为真实换行（API 契约统一「以真实换行分行」）；`detail`（例句 JSON）与 `audio`（网络音频 URL）不入离线数据，保证断网可完整展示释义。
 - **服务端查询（`server/dictionary.js`）**：首次查询惰性加载索引（~15MB）到内存，查询 = 内存二分查找 + 一次词条文件切片读取，**不访问网络**；解析服务不可用时查词照常工作。词典文件缺失视为「未准备」而非致命错误：返回 503 并给出明确提示，数据构建好后无需重启即可恢复（加载失败会重试）。查询词归一化：NFC、弯引号/破折号折算、连续空白折叠（支持词组词条）、去首尾标点（保留词条实际存在的撇号/连字符，如 `'hood`、`-gate`）、小写；空/超长（>80 字符）返回 400。
 - **前端交互（Issue #55 起改为整词选择 + 查询浮层）**：解析原文渲染为「整词 span + 原文文本节点」（`web/parse-panel.js` 的 `renderWordSpans`，词内撇号/连字符保留、外围标点排除；文字单元与旧版块正文同样处理）。**整词选择引擎（`web/word-selection.js`）**：组件零耦合，在 `#parse-content` 上代理按下-拖动-释放——悬浮浅绿由 CSS `:hover` 完成；按下拦截在词 span 上（阻止原生拖选），位移超过手抖阈值（5px）进入拖选预览（起点词到当前悬停词按正文顺序绿色预览，正反向等价），释放提交：单词按单击查词、多词按正文顺序组合为连续选文（同一文本容器内取首词起点..末词终点的原文子串，保留词间标点与分隔；跨容器按正文顺序空格拼接）并派发 `word-selection-query` 事件（携带真实来源单元、文字范围、最后被选单元锚点与释放位置矩形）；提交同时设置原生选区（选文可正常复制）与绿色选中高亮。**查询浮层（`web/selection-query.js`）**：消费选择事件，靠近释放位置开浮层并钳制在可视区域内，长结果浮层内滚动；词典命中渲染词条（沿用原查词卡片的信息结构与归因页脚），未收录/词典故障回退 LLM 解释并标注来源与故障说明；翻译预览展示原文预览/译文/引擎；失败与重试同一浮层；非结果区按下不破坏选区，空白/Esc 关闭并清除选中高亮，内容列表滚动关闭；迟到响应以令牌隔离（关闭/翻页/切文档/解析替换均作废）；会话缓存按「查询类型+原文+句子上下文+解析身份+目标语言+引擎模型」完整匹配，失败不缓存，切文档/重开文档即清空。Issue #7 的选词工具条与面板底部词典卡片由浮层取代；`GET /api/dictionary/lookup` 端点保留。
-- **边界**：首版不维护查词历史（服务端不留存、浏览器不写本地存储）；原文/选文翻译的临时预览属 Issue #55，显式保存及产物管理由后续子任务（#56/#57）交付。
+- **边界**：首版不维护查词历史（服务端不留存、浏览器不写本地存储）；原文/选文翻译的临时预览属 Issue #55（临时查询不落盘）；单词释义的显式保存与产物管理由 Issue #56 交付（见下节），选文译文的显式保存由后续子任务（#57）复用同一产物契约交付。
+
+## 保存产物：单词释义（Issue #56）
+
+显式保存查询结果并建立产物的完整身份、来源关联与持久生命周期（供后续选文译文复用，`server/word-notes.js` + `web/word-notes.js`）：
+
+- **仅成功结果可保存**：查询浮层仅对成功的单词查词结果（词典词条 / LLM 解释）提供「保存释义」入口（浮层头部，不增加结果区高度）；加载态、失败态与选文翻译预览（临时查询）不提供——未保存的预览不成为持久结果。保存成功后产物块位于来源**文字单元**（或旧版内容块）下方。
+- **内容身份**：`noteIdentity(sourceText, resultText) = SHA-256(JSON.stringify([sourceText, resultText]))`——编码确定且无歧义（JSON 字符串转义单射、数组元素边界不被内容破坏），不包含位置、插入锚点、时间戳与查询类型；解析有效性（parseId 绑定）独立保留。来源种类（`dictionary'|'llm`）与引擎模型仅为展示标注，不参与身份。
+- **去重与并存**：同一保存集合（文档 + 页 + parseId 文件）内相同身份只有一块——重复保存 200 `duplicated` 返回原块，客户端定位已有块（滚动 + 强调轮廓）并保持原插入位置；原文或结果不同可并存（含同文不同答案）；不同位置的同原文同结果命中同一产物（位置无关），来源元数据仍恢复该块原有位置。
+- **来源关联**：服务端持久化结果及原文范围（`sourceRanges`：各单元字符区间）与插入锚点（`anchorUnitId`），随产物纳入**成果包**；范围与锚点是关联信息，不参与身份。
+- **持久生命周期**：写入在 `library.withDocLock` 临界区内复核文档存在与 parseId 一致（CODING_STANDARDS §4）；同文件并发保存/删除走串行链合并不丢条目；逐块删除只移除单条（重开不恢复，不影响原文/其他产物/会话缓存）；页解析被替换（新 parseId）后旧绑定文件随替换流程真删（与译文 #9 同语义），文档删除移除 `word-notes/<docId>/`。
+- **成果包兼容**：页快照新增 `wordNotes`（可选字段）——#56 之前导出的成果包无此字段，导入视为空集合（旧格式兼容，既有译文与旧成果可用性不变）；存在时逐条校验身份（导入前按原文与结果重算，`id` 必须等于 `noteIdentity(sourceText, resultText)`）、parseId/锚点/范围，身份不一致或错配不接纳（400 且全页零写入）；覆盖导入整体替换该 parseId 产物（先清后写），被替换旧 parseId 绑定产物随替换清除。
 
 ## 选文与内容块翻译（Issue #8）
 
@@ -179,7 +194,7 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 
 ## 成果包导出、导入与冲突处理（Issue #10）
 
-成果包 = 关联一致的成果快照（`server/bundle.js`）：已完成页的页解析（含内容块与资源——含 Issue #36 图片区域裁剪资源与布局数据）、按「页记录 parseId」绑定的译文（含区域译文）、阅读位置、PDF 内容身份（sha256）与格式版本（`formatVersion: 1`）；不包含 PDF。文档名只是元数据，身份沿用内容身份。
+成果包 = 关联一致的成果快照（`server/bundle.js`）：已完成页的页解析（含内容块与资源——含 Issue #36 图片区域裁剪资源与布局数据）、按「页记录 parseId」绑定的译文（含区域译文）与保存产物（Issue #56 `wordNotes`，按 parseId 读取、不扫目录）、阅读位置、PDF 内容身份（sha256）与格式版本（`formatVersion: 1`）；不包含 PDF。文档名只是元数据，身份沿用内容身份。
 
 - **导出快照一致性**：单页快照三步——① 读页记录确定 parseId → ② 按该 parseId 读绑定译文文件（**不扫 translations/ 目录**：#9 讨论过的残留文件不进包）→ ③ 复核页记录 parseId 未被并发替换；被替换则重取（有限次），仍不稳定以最后一次「页记录 + 按其 parseId 读取的译文」为准并标注 `stale`。后台解析/翻译写入期间导出不产生错配成果（页记录与译文彼此关联一致）。
 - **导入校验先行**：结构校验（kind、formatVersion——未知/更高版本拒绝、页记录 parseId 与 parse.parseId 一致、译文条目 id 与来源/语言一致、区域译文 regionId 与 sourceKey 一致（Issue #36）、无重复页/重复译文）→ 内容身份校验（目标文档存在且 sha256 与包内一致，不符 409）→ 冲突盘点（已有 vs 缺失页，包内页码超出文档页数 400）。全部校验在任何写入之前完成——错误匹配零写入。
@@ -192,7 +207,7 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 
 书库文档行「删除」按钮经确认对话框发起（取消零请求、零写入）；服务端 `DELETE /api/documents/:id` 执行**标记先行的有序删除**：
 
-- **删除范围**：文档元数据（documents.json 条目）、书库 PDF 副本（`library/<sha256>.pdf`）、解析成果（`parses/<docId>/` 页记录与状态索引）、译文（`translations/<docId>/` 各 parseId 文件）、阅读位置（`progress/<sha256>.json`）。**导入源文件不在书库内（导入时复制到书库），删除不触碰任何导入源路径**——语义为「删除书库副本」。
+- **删除范围**：文档元数据（documents.json 条目）、书库 PDF 副本（`library/<sha256>.pdf`）、解析成果（`parses/<docId>/` 页记录与状态索引）、译文（`translations/<docId>/` 各 parseId 文件）、保存产物（`word-notes/<docId>/` 各 parseId 文件，Issue #56）、阅读位置（`progress/<sha256>.json`）。**导入源文件不在书库内（导入时复制到书库），删除不触碰任何导入源路径**——语义为「删除书库副本」。
 - **标记先行**：元数据条目先从内存 documents 移除并原子写回 documents.json（全局串行写链，交错写回不会复活已删除条目），随后再移除成果目录。书库清单以 documents.json 为唯一持久真源：重开书库/重启不恢复已删除记录；所有按 `getDocument` 判定文档存在的既有端点此后自然 404（导入文件/解析/译文/进度/会话/成果包导出与导入）。
 - **运行中任务不重建被删除成果（验收 3）**：文档删除的标记步骤与运行中任务的成果写入共用**按文档串行锁**（`library.withDocLock`）——解析结果/失败记录、译文保存、阅读位置写入、成果包导入逐页写入均在临界区内先检查文档存在性再落盘：标记落盘前在途写入先完成（随后随目录移除清掉），标记落盘后的写入被丢弃（不落盘、不建目录）。调度内存态在删除请求的第一个 await 前同步清理（队列/置顶/重解析标记/会话/pacing 状态，并释放整本 PDF 抽取缓存）——未开始任务不再派发，消除与 #6 到期处置同型的「运行中页完成 → pump 派发下一页」竞态窗口。
 - **联动语义**：删除后的任务结果不得重新创建已删除文档成果（运行中解析/翻译返回即丢弃）；成果包导出/校验/导入对已删除文档 404；同内容 PDF 重新导入为全新空文档（无残留成果）；词典数据（`data/dict/`）与其他文档目录不受影响。

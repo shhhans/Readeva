@@ -28,6 +28,15 @@ import {
   regionSourceKey,
   translationId,
 } from './translations.js';
+import {
+  WordNoteStore,
+  noteIdentity,
+  validateWordNoteSourceRanges,
+  WORD_NOTE_KINDS,
+  WORD_NOTE_ID_PART_PATTERN,
+  WORD_NOTE_ID_PATTERN,
+  MAX_WORD_NOTE_TEXT_LENGTH,
+} from './word-notes.js';
 import { buildBundle, inspectBundle, applyBundleImport, BundleError } from './bundle.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -118,12 +127,15 @@ const doclingAdapter = config.doclingUrl
   : null;
 // 译文存储：先于解析任务管理器构造（重新解析替换成功后需清除旧 parseId 绑定译文，Issue #9）。
 const translationStore = new TranslationStore(config.dataDir);
+// 保存产物存储（Issue #56）：先于解析任务管理器构造（替换成功后同样需清除旧绑定产物）。
+const wordNoteStore = new WordNoteStore(config.dataDir);
 const parseTasks = doclingAdapter
   ? new ParseTaskManager({
       store: parseStore,
       adapter: doclingAdapter,
       library,
       translations: translationStore,
+      wordNotes: wordNoteStore,
       concurrency: config.parseConcurrency,
       sweepDelayMs: config.parseSweepDelayMs,
       sweepPacingFactor: config.parseSweepPacingFactor,
@@ -174,7 +186,7 @@ app.get('/api/documents/:id/bundle', async (req, res, next) => {
     const doc = resolveBundleDoc(req, res);
     if (!doc) return;
     parseTasks?.touch(doc.id);
-    const bundle = await buildBundle({ library, parseStore, translationStore, docId: doc.id });
+    const bundle = await buildBundle({ library, parseStore, translationStore, wordNoteStore, docId: doc.id });
     const safeName = `${doc.name.replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 120) || 'readeva'}.readeva.json`;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     // RFC 6266：ASCII 回退名 + filename*（保留 UTF-8 文档名）。
@@ -230,6 +242,7 @@ app.post('/api/documents/:id/bundle/import', bundleJson, async (req, res, next) 
       doc,
       parseStore,
       translationStore,
+      wordNoteStore,
       library,
       mode: req.query.mode,
     });
@@ -317,6 +330,7 @@ app.delete('/api/documents/:id', async (req, res, next) => {
     // ② 成果目录移除（标记已落盘，无并发写竞态；逐项尽力删除，失败记 warnings）。
     warnings.push(...(await parseStore.deleteDoc(doc.id)));
     warnings.push(...(await translationStore.deleteDoc(doc.id)));
+    warnings.push(...(await wordNoteStore.deleteDoc(doc.id)));
     for (const warning of warnings) {
       console.warn(`document deletion residual (doc=${doc.id}): ${warning}`);
     }
@@ -1150,6 +1164,184 @@ app.delete('/api/documents/:id/pages/:page/translations', async (req, res, next)
       return res.status(404).json({ error: 'translation not found' });
     }
     res.json({ deleted: true, translation: removed });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/* ---------------- 保存产物：单词释义（Issue #56） ---------------- */
+
+// 显式保存查询结果（Issue #56）：仅成功结果由客户端显式保存；未保存的预览不成为
+// 持久结果。产物身份 = noteIdentity(sourceText, resultText)（SHA-256，仅由原文与
+// 结果内容的确定无歧义编码产生——不含位置/锚点、时间与查询类型）；同一保存集合
+// 内相同身份只有一块：重复保存 200 duplicated 返回原块（保留原插入位置），原文
+// 或结果不同可并存（含同文不同答案）。
+// - 201 { saved:true, note } 新产物落盘；200 { saved:false, duplicated:true, note } 命中已有产物；
+// - 400 非法参数（缺 word/结果/kind/parseId、锚点或范围非法、超长）；404 未知文档；
+// - 409 parseId 与当前页解析不一致（含解析不可用/已替换）。
+app.post('/api/documents/:id/pages/:page/word-notes', async (req, res, next) => {
+  try {
+    const doc = library.getDocument(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'document not found' });
+    const page = resolvePageParam(req, res);
+    if (page === null) return;
+    // 保存请求 = 客户端活动（会话存续，Issue #6）。
+    parseTasks?.touch(doc.id);
+
+    const body = req.body ?? {};
+    const parseId = typeof body.parseId === 'string' ? body.parseId.trim() : '';
+    if (!parseId) return res.status(400).json({ error: 'parseId is required' });
+    const word = typeof body.word === 'string' ? body.word.trim() : '';
+    if (!word) return res.status(400).json({ error: 'word is required' });
+    if (word.length > MAX_WORD_NOTE_TEXT_LENGTH) {
+      return res.status(400).json({ error: `word exceeds ${MAX_WORD_NOTE_TEXT_LENGTH} characters` });
+    }
+    const resultText = typeof body.resultText === 'string' ? body.resultText.trim() : '';
+    if (!resultText) return res.status(400).json({ error: 'resultText is required' });
+    if (resultText.length > MAX_WORD_NOTE_TEXT_LENGTH) {
+      return res.status(400).json({ error: `resultText exceeds ${MAX_WORD_NOTE_TEXT_LENGTH} characters` });
+    }
+    const kind = typeof body.kind === 'string' ? body.kind.trim() : '';
+    if (!WORD_NOTE_KINDS.has(kind)) {
+      return res.status(400).json({ error: 'kind must be "dictionary" or "llm"' });
+    }
+    let model = null;
+    if (body.model !== undefined && body.model !== null) {
+      if (typeof body.model !== 'string' || body.model.trim().length > 128) {
+        return res.status(400).json({ error: 'model is invalid' });
+      }
+      model = body.model.trim();
+    }
+    const anchorUnitId = typeof body.anchorUnitId === 'string' ? body.anchorUnitId.trim() : '';
+    if (!WORD_NOTE_ID_PART_PATTERN.test(anchorUnitId)) {
+      return res.status(400).json({ error: 'anchorUnitId is required' });
+    }
+    const sourceRanges = validateWordNoteSourceRanges(body.sourceRanges);
+    if (sourceRanges === null) {
+      return res.status(400).json({ error: 'sourceRanges is invalid' });
+    }
+
+    // 产物与页解析身份绑定：请求必须针对当前页解析（旧解析的保存请求直接拒绝）。
+    const current = parseStore.getRecord(doc.id, page);
+    if (!current || current.status !== 'succeeded') {
+      return res
+        .status(409)
+        .json({ error: 'page parse is not available', parseId: current?.parseId ?? null });
+    }
+    if (current.parseId !== parseId) {
+      return res.status(409).json({ error: 'page parse has been replaced', parseId: current.parseId });
+    }
+
+    // 防污染 + 删除联动（Issue #11）：最终校验与写入按文档串行（与删除标记互斥）——
+    // 文档已删除的在途保存直接丢弃（不写产物、不建目录，不重建被删除成果）；
+    // 落盘前复核 parseId 仍与当前页解析一致。
+    const noteId = noteIdentity(word, resultText);
+    const outcome = await library.withDocLock(doc.id, async () => {
+      if (!library.getDocument(doc.id)) return { deleted: true };
+      const latest = parseStore.getRecord(doc.id, page);
+      if (!latest || latest.status !== 'succeeded' || latest.parseId !== parseId) {
+        return { conflict: true, parseId: latest?.parseId ?? null };
+      }
+      // 同一保存集合内相同身份只有一块：命中返回原块（调用方 duplicated 响应，
+      // 客户端定位已有块、保持原插入位置）。
+      const existing = wordNoteStore.find(doc.id, parseId, noteId);
+      if (existing) return { duplicated: true, note: existing };
+      const entry = {
+        id: noteId,
+        documentId: doc.id,
+        parseId,
+        page,
+        sourceText: word,
+        resultText,
+        kind,
+        model,
+        anchorUnitId,
+        sourceRanges,
+        createdAt: new Date().toISOString(),
+      };
+      await wordNoteStore.save(doc.id, parseId, entry);
+      return { note: entry };
+    });
+    if (outcome.deleted) {
+      return res.status(404).json({ error: 'document not found' });
+    }
+    if (outcome.conflict) {
+      return res.status(409).json({ error: 'page parse replaced during save', parseId: outcome.parseId });
+    }
+    if (outcome.duplicated) {
+      return res.status(200).json({ saved: false, duplicated: true, note: outcome.note });
+    }
+    res.status(201).json({ saved: true, note: outcome.note });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 取回当前页解析绑定的全部保存产物（客户端重开/重连恢复的数据源）：
+// 产物按 parseId 读取——页解析被替换后旧产物不再出现（只返回当前解析的产物）。
+app.get('/api/documents/:id/pages/:page/word-notes', (req, res) => {
+  const doc = library.getDocument(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'document not found' });
+  const page = resolvePageParam(req, res);
+  if (page === null) return;
+  // 取回产物 = 客户端活动（会话存续，Issue #6）。
+  parseTasks?.touch(doc.id);
+  const current = parseStore.getRecord(doc.id, page);
+  // 未解析/解析失败/解析进行中：没有可绑定的解析身份，无产物。
+  if (!current || current.status !== 'succeeded') {
+    return res.json({ page, parseId: null, notes: [] });
+  }
+  res.json({
+    page,
+    parseId: current.parseId,
+    notes: wordNoteStore.list(doc.id, current.parseId),
+  });
+});
+
+// 删除保存产物（逐块删除，与 POST 同绑定：文档 + parseId + 产物身份）：
+// - 200 { deleted:true, note } 删除成功并落盘（同文件串行链，与保存一致）；
+// - 404 产物不存在；409 parseId 与当前页解析不一致；400 非法参数；404 未知文档。
+// parseId 支持查询参数兑底（CODING_STANDARDS §7：DELETE 不强依赖请求体）。
+app.delete('/api/documents/:id/pages/:page/word-notes/:noteId', async (req, res, next) => {
+  try {
+    const doc = library.getDocument(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'document not found' });
+    const page = resolvePageParam(req, res);
+    if (page === null) return;
+    parseTasks?.touch(doc.id);
+
+    const noteId = typeof req.params.noteId === 'string' ? req.params.noteId.trim() : '';
+    if (!WORD_NOTE_ID_PATTERN.test(noteId)) {
+      return res.status(400).json({ error: 'noteId is invalid' });
+    }
+    const parseId =
+      (typeof req.query.parseId === 'string' ? req.query.parseId.trim() : '') ||
+      (typeof req.body?.parseId === 'string' ? req.body.parseId.trim() : '');
+    if (!parseId) return res.status(400).json({ error: 'parseId is required' });
+
+    // parseId 一致性（与 POST 同语义）：旧解析的删除请求直接拒绝。
+    const current = parseStore.getRecord(doc.id, page);
+    if (!current || current.status !== 'succeeded') {
+      return res
+        .status(409)
+        .json({ error: 'page parse is not available', parseId: current?.parseId ?? null });
+    }
+    if (current.parseId !== parseId) {
+      return res.status(409).json({ error: 'page parse has been replaced', parseId: current.parseId });
+    }
+
+    // 删除与删除标记按文档串行（Issue #11）：已删除文档的在途删除直接 404。
+    const outcome = await library.withDocLock(doc.id, async () => {
+      if (!library.getDocument(doc.id)) return { deleted: true };
+      return { removed: await wordNoteStore.remove(doc.id, parseId, noteId) };
+    });
+    if (outcome.deleted) {
+      return res.status(404).json({ error: 'document not found' });
+    }
+    if (!outcome.removed) {
+      return res.status(404).json({ error: 'word note not found' });
+    }
+    res.json({ deleted: true, note: outcome.removed });
   } catch (err) {
     next(err);
   }

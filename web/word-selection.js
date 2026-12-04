@@ -41,11 +41,11 @@ function sourceIdOf(wordEl) {
 }
 
 /**
- * 右侧解析原文的整词选择引擎（Issue #55）：悬浮浅绿预览由 CSS :hover 完成；
+ * 右侧解析原文的整词选择引擎（Issue #55）：悬浮暖砂预览由 CSS :hover 完成（Issue #56 暖砂默认配色）；
  * 本引擎负责按下-拖动-释放的整词选择状态机：
  *
  * - 按下（左键、无修饰键）拦截在词 span 上：阻止浏览器原生拖选，开始交互；
- * - 位移超过手抖阈值进入拖选：起点词到当前悬停词按正文顺序绿色预览（.q-preview），
+ * - 位移超过手抖阈值进入拖选：起点词到当前悬停词按正文顺序暖砂预览（.q-preview），
  *   正反向等价（按 DOM 顺序统一为阅读顺序）；
  * - 释放：收集起点..释放词之间的全部词 span 提交——单词按单击查词，
  *   多词组合为一段连续选文触发一次整体翻译（保留词间原始标点与分隔，
@@ -100,7 +100,7 @@ export class WordSelection {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const word = event.target?.closest?.('.q-word');
     if (!word || !this.content.contains(word)) return;
-    // 阻止浏览器原生拖选：拖选预览由本引擎按整词渲染（绿色系）。
+    // 阻止浏览器原生拖选：拖选预览由本引擎按整词渲染（暖砂系）。
     event.preventDefault();
     this.clearSelection();
     this.cancelInteraction();
