@@ -208,7 +208,7 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 
 | # | 验收标准 | 用例与关键断言 |
 | --- | --- | --- |
-| 1 | 仅成功结果可保存；保存成功后块位于来源文字单元下方 | 「保存闭环」：查词成功有「保存释义」入口、未保存预览零产物（服务端空集合）；保存后 `.word-note` 紧跟来源单元（nextElementSibling 直证）；查询失败态与选文翻译预览均无保存入口、零新增产物 |
+| 1 | 仅成功结果可保存；保存成功后块位于来源文字单元下方 | 「保存闭环」：查词成功有「保存释义」入口、未保存预览零产物（服务端空集合）；保存后 `.word-note` 紧跟来源单元（nextElementSibling 直证）；查询失败态无保存入口、零新增产物（选文译文预览的保存入口由 Issue #57 交付，见下节） |
 | 2 | 服务端持久化结果及原文范围、插入锚点，绑定文档与 parseId；重开文档、重启服务后恢复 | 浏览器经书库重开恢复同锚点同内容；API 级 note 字段齐备（documentId/parseId/page/anchorUnitId/sourceRanges/createdAt）、服务重启后 GET 一致（服务端真源） |
 | 3 | 产物 SHA-256 仅由原文与结果内容的确定无歧义编码产生；不含位置/时间/查询类型；解析有效性隔离 | 字面向量：`sha256(JSON.stringify(["cabin","客舱，船舱"]))`；不同锚点/范围/kind/模型与多次保存均 duplicated 同身份；不同结果与不同原文并存（含同文不同答案）；parseId 不一致 409、解析不可用 409 |
 | 4 | 同一保存集合相同 SHA 只有一块；重复保存提示并定位已有块、保持原插入位置 | 浏览器重复保存 → 「已保存过：已定位原有结果块」+ `.is-located` 临时强调（随后消失）+ 块原位不变 + 服务端仍一块；重开后新解释保存为第二块、同锚点按保存顺序排列 |
@@ -219,6 +219,63 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 9 | 更新术语与文档；新契约可支持后续选文译文而不要求提前实现拖选 | GLOSSARY「保存产物」/「整词选择」暖砂配色、architecture（数据模型/API/生命周期/成果包/删除范围/新章节）、README、v1-spec 配色表述同步；保存契约字段（sourceText ≤20k、sourceRanges、anchorUnitId）与查询类型解耦，选文译文复用无需本实现改动 |
 
 补充：暖砂默认配色（悬浮/来源 `#F7F0DF`、选中 `#EAD7A5`、强调 `#8A6B30`）由 word-notes.spec 专例断言（悬浮底色、选中底色、浮层来源标签与保存入口、产物定位轮廓强调色），selection-query.spec 悬浮用例同步更新为暖砂向量；`scripts/build-dictionary.mjs` 目录换入增加 EPERM/EBUSY/EACCES 有限重试（Windows 原子换入瞬态锁，与 `server/fs-utils.js` 同既有模式，修复间歇性 beforeAll 误报）。全部 250 用例 Windows 本机 `npx playwright test` 全绿（约 10.5 分钟，串行单 worker）。mock LLM 证据不作为真实模型质量证据；真实 MiniMax 接入验证沿用 `scripts/verify-real-minimax.mjs`（本轮未重跑）。
+
+### 选文译文保存与原文关联高亮（Issue #57）
+
+新增文件：`tests/e2e/selection-save.spec.js`（浏览器完整操作，主要证据，12 例串行）；扩展：`tests/e2e/word-notes-api.spec.js`（服务级黑盒，Issue #57 选文译文契约组）、`tests/e2e/word-notes.spec.js`（预览保存入口用例适配）。变更文件：`server/word-notes.js`（kind 枚举）、`server/index.js`（POST sourceText 规范字段 + word 别名 + targetLanguage 注记）、`server/bundle.js`（kind=translation 与 targetLanguage 校验）、`web/api.js`、`web/selection-query.js`（保存译文入口与保存载荷）、`web/word-notes.js`（译文卡片渲染 + 来源范围关联高亮）、`web/styles.css`（`.q-linked-source` 暖砂关联底色）。固定词典 fixture + 可控 mock MiniMax + 固定 mock Docling，不依赖真实外部服务与密钥。
+
+| # | Issue #57 验收标准 | 用例与关键断言 |
+| --- | --- | --- |
+| 1 | 仅显式保存成功结果才插入持久块；单单元紧随该单元，跨单元/区域紧随最后被选单元；反向拖选按正文顺序锚定 | selection-save「单元内拖选保存」（t5 锚点 + 范围字面向量 21..47）、「跨单元与跨区域拖选保存」（t6/t7 锚点；`#parse-blocks` 末尾非产物块；服务端范围 [t6 30..39, t7 0..8]）、「反向拖选保存」（反向拖选保存命中已保存产物、锚点仍 t7） |
+| 2 | 真实来源范围与锚点持久恢复；跨区域译文不落内容列表末尾 | 「重启服务后恢复」：stopService→startService 同数据目录重开，锚点/范围/身份逐字段一致且悬停关联照常；word-notes-api「成果包含 kind=translation 产物」导出→导入第二服务恢复同身份/锚点/范围/targetLanguage；用例 2「不落末尾」直证 |
+| 3 | 悬停保存块仅对应原文范围高亮；移出结束关联保持有效选区；保存块文字普通复制 | 「悬停保存译文块」：`.q-linked-source` 恰为 [t6:preserved, t7:Clicking]、计算色 rgb(247,240,223)，范围外词不亮；悬停期间 `.q-selected` 保持；移出后关联清零且原生选区仍在；「保存块文字普通选择复制」：块内拖选复制成功且不触发新浮层 |
+| 4 | SHA 去重定位已有块保持原位置；原文或结果不同并存；位置不参与摘要 | 「反向拖选保存」（同文同结果 duplicated 定位已有块、无新增块）、「原文或结果不同可并存」（重开后同锚点第二块、不同原文同结果并存）；API「身份不含查询类型」跨种类同内容同身份、成果包导入后同内容保存仍 duplicated（#56 既有） |
+| 5 | 逐块删除持久生效；保存/删除失败可识别可重试；未成功不呈现为已保存/已删除 | 「保存失败可重试」（解析记录删除 → 409 就地提示 + 失败零写入落盘直证 + 恢复后重试成功）、「删除失败可重试」（DELETE 409 → 卡片保留 + 落盘不变 + 重试成功 + 重开不恢复）；「在途结果隔离」中未保存预览零产物 |
+| 6 | 成果包往返、parseId 替换/保留、文档删除、旧译文兼容、在途结果隔离 | word-notes-api #57 组（成果包往返 + 非法 kind/targetLanguage 400 零写入）与 #56 既有生命周期组全绿（解析替换清除旧绑定、文档删除移除目录、无 wordNotes 旧格式包兼容、8 路并发保存串行链）；selection-save「在途结果隔离」（慢预览 Esc 后晚响应不重开、无自动保存） |
+| 7 | 浏览器串起完整流程；回归区域操作与双向联动；必要时 HTTP 黑盒 | selection-save 12 例全流程（拖选→保存→悬停→复制→重开/重启→删除）+「回归」用例（区域译文卡紧随区域节点、双向联动 `.page-text-box` active、缓存计数：重开后 +1 / 同页重复 +0）+ 既有 region-tree/selection-query/linkage 套件全量回归 |
+| 8 | 同步术语、产品说明及验收映射；35 条故事逐项覆盖 | GLOSSARY「保存产物/整词选择/查询浮层/临时查询」、architecture（数据模型/API/保存产物章节）、README 功能条目、本节映射表（下表）；mock 证据不作为真实 LLM/Docling 质量证明 |
+
+**父规格 #54 全部 35 条用户故事 → 覆盖证据映射**（Story → 交付轮次 → 证据）：
+
+| 故事 | 交付 | 覆盖证据（测试/实现） |
+| --- | --- | --- |
+| 1 悬浮单词浅绿（暖砂）预览 | #55/#56 | selection-query「悬浮单词暖砂预览」rgb(247,240,223)；word-notes「暖砂默认配色」 |
+| 2 单击查词浮层保持选中 | #55 | selection-query「单击整词查词典命中」（选区保留 + 零 LLM） |
+| 3 词内撇号/连字符保留 | #55 | selection-query「词边界」+ word-boundary fixture（reader's/don't/state-of-the-art 单 token） |
+| 4 外围标点不计入查词 | #55 | selection-query「词边界」（引号/逗号不属于任何词 span）+ 词典 API 归一化用例 |
+| 5 按下直接拖动无需长按 | #55 | selection-query「跨单元拖选」（mousedown→move→up 即拖选） |
+| 6 拖动预览范围 | #55 | word-selection `.q-preview` 暖砂选中色；selection-query 拖选预览交互（释放前预览类） |
+| 7 正反向拖选 | #55 | selection-query「正反向跨区域拖选」（反向同文本缓存零新请求）；selection-save「反向拖选保存」 |
+| 8 释放整体翻译一次 | #55 | selection-query「跨单元拖选」chatCalls +1 断言；selection-save 各保存用例 |
+| 9 轻微手抖按单击 | #55 | selection-query「轻微手抖（3px）」+「阈值内靠词缘」 |
+| 10 跨单元/区域按正文顺序翻译 | #55 | selection-query「跨单元/跨区域」组合文本断言（preserved Clicking） |
+| 11 不混入结果块/控件文字 | #55/#57 | selection-save「回归」：mock 收到 `preserved Clicking`（产物块在途时组合文本仍纯） |
+| 12 同一浮层 | #55 | selection-query「新选择替换浮层旧结果」（复用同一浮层） |
+| 13 长结果滚动 | #55 | selection-query「长译文在浮层内滚动」（scrollHeight>clientHeight） |
+| 14 进入浮层保持选区 | #55 | selection-query「进入浮层查看保持选区」 |
+| 15 空白/Esc 关闭清除 | #55 | selection-query「Esc 关闭」；selection-save 各用例的 Escape 协调 |
+| 16 新选择替换旧结果 | #55 | selection-query「新选择替换浮层旧结果」 |
+| 17 晚响应隔离 | #55 | selection-query「关闭浮层后晚响应不重开」等 4 例；selection-save「在途结果隔离」 |
+| 18 词典无词回 LLM | #55 | selection-query「词典未收录」+ word-lookup API 回退（带句子上下文） |
+| 19 词典故障明确报告并走 LLM | #55 | selection-query「词典故障」dictionaryError + API 用例 |
+| 20 LLM 标注来源 | #55 | selection-query 来源标签 AI + 引擎标注 |
+| 21 加载/失败/重试同浮层 | #55 | selection-query「失败与重试在同一浮层」 |
+| 22 缓存本次打开有效 | #55/#57 | selection-query「会话缓存」请求计数；selection-save「回归」（重开后 +1、同页 +0） |
+| 23 同词不同句子区分 | #55 | selection-query「不同句子上下文不误复用」（r1/r2 各 +1） |
+| 24 关闭文档结束缓存生命周期 | #55 | selection-query「重开文档后临时查询缓存失效」；selection-save 各重开用例 |
+| 25 仅显式保存成为持久块 | #56/#57 | word-notes「仅成功结果可保存」；selection-save 全流程（未保存零产物、保存才落盘） |
+| 26 单单元保存在单元下方 | #56/#57 | word-notes「保存闭环」nextElementSibling 直证；selection-save「单元内拖选保存」（t5） |
+| 27 跨单元译文在最后单元下方 | #57 | selection-save「跨单元与跨区域拖选保存」（t6/t7 锚点、不落末尾） |
+| 28 同原文同结果只保存一块 | #56/#57 | word-notes「重复保存定位已有块」；selection-save「反向拖选保存」；API 身份字面向量用例 |
+| 29 原文或结果不同并存 | #56/#57 | word-notes「同文不同答案并存」；selection-save「原文或结果不同可并存」；API 并存组 |
+| 30 重复保存定位已有块 | #56/#57 | word-notes「已保存过：已定位原有结果块」+ is-located 临时强调；selection-save「反向拖选保存」 |
+| 31 悬停块对应原文高亮 | #57 | selection-save「悬停保存译文块」（恰 [t6:preserved, t7:Clicking]，#F7F0DF）+ 重启用例恢复后照常 |
+| 32 逐块删除不影响其他 | #56/#57 | word-notes「逐块删除不影响其他产物与查询缓存」；selection-save 删除失败重试 + 删除后缓存命中 |
+| 33 重开恢复块及来源关联 | #56/#57 | word-notes「重开恢复」；selection-save「重启服务后恢复」（锚点/范围/悬停逐字段） |
+| 34 浮层与保存结果可复制 | #55/#56/#57 | selection-query「结果文字可普通选择复制」；selection-save「保存块文字普通选择复制」 |
+| 35 既有区域操作/双向联动/成果生命周期 | #55/#56/#57 | region-tree 16 例、translation-browser、linkage 6 例、bundle/delete/reparse 套件全量回归；selection-save「回归」用例（区域译文卡位置、联动 active、产物块共存） |
+
+补充：选文译文产物与单词释义产物共用同一存储/生命周期/成果包链路（kind 仅展示标注）；跨容器原生复制沿用 #55 既有单 Range 语义（Chromium 不支持多 Range 选区），查询纯度由词 span 组合保证并由 mock 请求文本直证；在途保存/删除的 409/404 防污染由服务端 `withDocLock` 双重校验保证（CODING_STANDARDS §4）。
 
 ## 真实 Docling 与 MiniMax 接入验证
 

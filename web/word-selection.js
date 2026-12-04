@@ -210,6 +210,9 @@ export class WordSelection {
     this.selectedWords = words;
     for (const el of words) el.classList.add('q-selected');
     // 原生选区覆盖选文范围：选文可正常复制（Ctrl+C；跨单元由浏览器按块插换行）。
+    // 跨容器选文的查询文本由词 span 组合（不混入结果块/控件文字）；原生复制为单个
+    // 连续 Range（Chromium 不支持多 Range 选区），跨容器时包含中间非词内容——与
+    // 既有 #55 跨块行为一致，查询纯度由组合文本保证。
     const selection = window.getSelection();
     const last = words[words.length - 1];
     const range = document.createRange();

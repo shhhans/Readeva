@@ -190,25 +190,35 @@ export function requestDeleteTranslation(id, page, { parseId, source, targetLang
   });
 }
 
-/* ---------------- 保存产物：单词释义（Issue #56） ---------------- */
+/* ---------------- 保存产物：显式保存查询结果（Issue #56，Issue #57 复用于选文译文） ---------------- */
 
 /** 当前页解析绑定的全部保存产物（重开恢复的数据源）。 */
 export const fetchPageWordNotes = (id, page) => request(`/api/documents/${id}/pages/${page}/word-notes`);
 
 /**
- * 显式保存查词结果（Issue #56）：仅成功结果可保存。201 新产物落盘；200 duplicated
- * 命中已有产物（响应携带原块，客户端定位已有块、保持原插入位置）；400/404/409
- * 同译文接口语义。产物身份由服务端按原文与结果内容计算（位置/时间/查询类型不参与）。
+ * 显式保存查询结果（Issue #56 单词释义；Issue #57 选文译文 kind='translation'）：仅成功
+ * 结果可保存。201 新产物落盘；200 duplicated 命中已有产物（响应携带原块，客户端定位
+ * 已有块、保持原插入位置）；400/404/409 同译文接口语义。产物身份由服务端按原文
+ * （sourceText）与结果内容计算（位置/时间/查询类型不参与）。
  */
 export function requestSaveWordNote(
   id,
   page,
-  { parseId, word, resultText, kind, model, anchorUnitId, sourceRanges },
+  { parseId, sourceText, resultText, kind, model, targetLanguage, anchorUnitId, sourceRanges },
 ) {
   return request(`/api/documents/${id}/pages/${page}/word-notes`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ parseId, word, resultText, kind, model, anchorUnitId, sourceRanges }),
+    body: JSON.stringify({
+      parseId,
+      sourceText,
+      resultText,
+      kind,
+      model,
+      targetLanguage,
+      anchorUnitId,
+      sourceRanges,
+    }),
   });
 }
 
