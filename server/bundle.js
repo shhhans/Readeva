@@ -18,7 +18,7 @@
  * 为准（不按 blocks 重算——序列化差异会造成身份漂移，导致译文绑定错位）。
  */
 
-import { validateWordNoteSourceRanges, WORD_NOTE_ID_PART_PATTERN } from './word-notes.js';
+import { noteIdentity, validateWordNoteSourceRanges, WORD_NOTE_ID_PART_PATTERN } from './word-notes.js';
 
 export const BUNDLE_KIND = 'readeva.bundle';
 export const BUNDLE_FORMAT_VERSION = 1;
@@ -230,6 +230,12 @@ export function validateBundle(bundle) {
         }
         if (typeof item.id !== 'string' || !SHA256_PATTERN.test(item.id)) {
           throw new BundleError(`${itemCtx}.id 非法（必须是 64 位十六进制 SHA-256）`);
+        }
+        // 产物内容身份：导入前按原文与结果重算——id 必须等于
+        // noteIdentity(sourceText, resultText)，不一致 400 且不发生任何写入；
+        // 导入后同内容保存命中既有产物去重。
+        if (item.id !== noteIdentity(item.sourceText, item.resultText)) {
+          throw new BundleError(`${itemCtx}.id 与原文/结果内容身份不一致`);
         }
         if (item.parseId !== undefined && item.parseId !== entry.parseId) {
           throw new BundleError(`${itemCtx}.parseId 与页解析身份不一致`);

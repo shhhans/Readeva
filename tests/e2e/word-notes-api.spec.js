@@ -734,3 +734,135 @@ test.describe('成果包导出导入（Issue #56 纳入既有规则）', () => {
     }
   });
 });
+
+test.describe('产物内容身份重算：导入不接受身份不一致的产物', () => {
+  /** 独立目标服务：导入同内容 PDF（同文档身份）后应用成果包。 */
+  async function startImportTarget() {
+    const localDocling = await startMockDocling({});
+    const target = await startService({
+      env: { READEVA_DOCLING_URL: localDocling.base, MINIMAX_API_KEY: '' },
+    });
+    const imp = await fetch(`${target.base}/api/documents/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/pdf', 'x-filename': 'sample-a.pdf' },
+      body: fs.readFileSync(FIXTURE_A),
+    });
+    const targetDocId = (await imp.json()).document.id;
+    const apply = (payload) =>
+      fetch(`${target.base}/api/documents/${targetDocId}/bundle/import?mode=overwrite`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    return { localDocling, target, targetDocId, apply };
+  }
+
+  /** 主服务第 1 页至少持有一个产物（串行前置已满足；独立运行时自行补一个）。 */
+  async function ensurePage1Note() {
+    const existing = await (await fetch(`${service.base}/api/documents/${docId}/pages/1/word-notes`)).json();
+    if (existing.notes.length > 0) return;
+    const parseId1 = (
+      await (await fetch(`${service.base}/api/documents/${docId}/pages/1/parse/result`)).json()
+    ).parse.parseId;
+    const seed = await fetch(`${service.base}/api/documents/${docId}/pages/1/word-notes`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        parseId: parseId1,
+        word: 'seednote',
+        resultText: '【释】seeded for identity regression',
+        kind: 'llm',
+        anchorUnitId: 't5',
+      }),
+    });
+    expect(seed.status).toBe(201);
+  }
+
+  test('伪造合法形态 id（64hex 但非 noteIdentity 重算值）→ 400 且零写入（含后续合法页不部分写入）', async () => {
+    // 串行前置用例删除文档后仅第 1 页有解析：补齐第 4 页，保证包内存在「合法产物页 + 伪造页」
+    // 两页结构——若校验与写入交错，前面的合法页会先落盘；修复必须整体校验先行，任何写入都不发生。
+    await ensurePage1Note();
+    await fetch(`${service.base}/api/documents/${docId}/pages/4/parse`, { method: 'POST' });
+    await expect
+      .poll(async () => {
+        const r = await fetch(`${service.base}/api/documents/${docId}/pages/4/parse`);
+        return (await r.json()).status;
+      })
+      .toBe('succeeded');
+    const bundleRes = await fetch(`${service.base}/api/documents/${docId}/bundle`);
+    const bundle = await bundleRes.json();
+    const page1 = bundle.pages.find((p) => p.page === 1);
+    expect(page1.wordNotes.length).toBeGreaterThan(0);
+    const lastPage = bundle.pages[bundle.pages.length - 1];
+    expect(lastPage.page).not.toBe(1); // 多页包：伪造条目放在合法产物页之后
+    lastPage.wordNotes = [
+      {
+        id: 'f'.repeat(64), // 形态合法（64 位十六进制），但不等于 noteIdentity(sourceText, resultText)
+        sourceText: 'forged',
+        resultText: '【释】forged content',
+        kind: 'llm',
+        anchorUnitId: 't5',
+      },
+    ];
+    const { localDocling, target, targetDocId, apply } = await startImportTarget();
+    try {
+      const res = await apply(bundle);
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body.error).toContain('身份不一致');
+      // 零写入：伪造页与全部合法页（第 1 页既有产物与译文）都未落盘。
+      for (const page of bundle.pages) {
+        const notesRes = await fetch(
+          `${target.base}/api/documents/${targetDocId}/pages/${page.page}/word-notes`,
+        );
+        expect((await notesRes.json()).notes).toEqual([]);
+        const trRes = await fetch(
+          `${target.base}/api/documents/${targetDocId}/pages/${page.page}/translations`,
+        );
+        expect((await trRes.json()).translations).toEqual([]);
+      }
+    } finally {
+      await stopService(target);
+      await localDocling.close();
+    }
+  });
+
+  test('合法导入后同内容保存仍去重：POST 命中导入产物（同身份 duplicated，不产生第二块）', async () => {
+    await ensurePage1Note();
+    const bundleRes = await fetch(`${service.base}/api/documents/${docId}/bundle`);
+    const bundle = await bundleRes.json();
+    const page1 = bundle.pages.find((p) => p.page === 1);
+    expect(page1.wordNotes.length).toBeGreaterThan(0);
+    const sample = page1.wordNotes[0];
+    const { localDocling, target, targetDocId, apply } = await startImportTarget();
+    try {
+      const res = await apply(bundle);
+      expect(res.status).toBe(200);
+      expect((await res.json()).wordNotesWritten).toBe(
+        bundle.pages.reduce((sum, p) => sum + (p.wordNotes?.length ?? 0), 0),
+      );
+      // 同原文同结果显式保存：命中导入产物（身份一致）→ duplicated，集合不新增。
+      const saveRes = await fetch(`${target.base}/api/documents/${targetDocId}/pages/1/word-notes`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          parseId: page1.parseId,
+          word: sample.sourceText,
+          resultText: sample.resultText,
+          kind: sample.kind,
+          anchorUnitId: sample.anchorUnitId,
+        }),
+      });
+      expect(saveRes.status).toBe(200);
+      const savedBody = await saveRes.json();
+      expect(savedBody.duplicated).toBe(true);
+      expect(savedBody.saved).toBe(false);
+      expect(savedBody.note.id).toBe(sample.id);
+      const listRes = await fetch(`${target.base}/api/documents/${targetDocId}/pages/1/word-notes`);
+      expect((await listRes.json()).notes).toHaveLength(page1.wordNotes.length);
+    } finally {
+      await stopService(target);
+      await localDocling.close();
+    }
+  });
+});
