@@ -41,6 +41,11 @@
 - 所有**新增与后续重构**的 `DELETE` 接口须同时支持 query 参数兜底（当请求未携带 body 时从 `req.query` 读取关键参数），不得强依赖 `DELETE` 请求体（部分 HTTP 客户端与代理会丢弃或拒绝 `DELETE` body）。
 - **存量例外**：既有 `DELETE /api/documents/:id/pages/:page/translations`（`server/index.js:827`）当前仅从 `req.body` 读取参数，属存量例外、待后续专门 Issue 收口。
 
+## 8. 等待异步后台任务以服务端真值为准
+
+- 测试或脚本等待异步后台任务（`reparse`、页面解析/翻译等）完成时，必须轮询**服务端真值**（如 `GET /api/documents/:id/pages/:page/parse` 的 `status` 与 `parseId`、`GET /api/documents/:id/parse/progress`），或以 reparse 前后**新的 `parseId`/任务标识变化**为完成信号后再断言结果。
+- 禁止仅断言可能锁存旧状态的 UI 文本（如重解析期间仍显示的陈旧 `succeeded` 徽标），不得以固定 `waitForTimeout` 冒充任务完成。
+
 ## 提交前本地自检
 
 - **pre-commit 钩子自动安装**：`npm install` 经 `prepare` 生命周期执行 `git config core.hooksPath .githooks`（相对路径按各 clone/worktree 自身根目录解析，钩子随版本库走、无拷贝失效问题；任何作用域（system/global/local）已存在 `core.hooksPath` 时跳过不覆盖、不遮蔽用户 global/system 配置；分支上没有 `.githooks/` 的 worktree 不受影响）；无 `.git` 环境自动跳过、`npm install`/`npm ci` 不受影响，也可手动 `npm run prepare` 激活。

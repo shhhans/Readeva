@@ -1,5 +1,23 @@
 # 测试
 
+## Fixture 与常用选择器速查
+
+Docling mock 固定数据经 `tests/helpers/mock-docling.js` 的 `defaultDocument` / `byPage` 按页注入；代表性内容均自 fixture 文件与 `web/` DOM 实测核对。
+
+| Fixture | 用途与代表性内容（实测） |
+| --- | --- |
+| `docling/default-page.json` | 默认页 / 旧版块基线：title「Sample A · Inflight Service Manual (fixture)」+ 2 段（其一无 prov）+ furniture 页脚 |
+| `docling/page-3.json` | 富结构页：小节「Cabin equipment checks」、无序/有序列表各 2 项、4×3 表格（表头 Item/Qty/Location）、8×8 PNG data URI 图片、无 prov 段落、furniture 页脚 |
+| `docling/layout-page.json` | 区域树页（顶层 `readeva_layout`：regions/cells/itemClusters）：8 区域 title 0.98 → text 0.94/0.91 → table 0.96 → picture 0.88 → page_footer 0.93 → 低置信 text 0.31（r6 丢弃）→ picture 0.9 |
+| `docling/layout-degraded-page.json` | 同 layout-page 主体 + picture 0.72/0.66 两个降级区域（region-tree 第 3 页） |
+| `docling/linkage-page.json` | 双向联动页（Issue #4）：title + 5 段落，末段为 `BOTTOMLEFT` 坐标系 bbox 样例 |
+| `docling/broken-positions-page.json` | 无效位置页：零尺寸 bbox 段落 + 无 prov 段落 |
+| `docling/word-boundary-page.json` | 整词边界页（Issue #55）：「The reader's well-known "drag" handles don't slip…」 |
+| `dict/ecdict-fixture.csv` | 11 行 = 表头 + 10 词条：cabin / pressure / identity / 重复行 Identity / 词组 cabin pressure / NASA / `-gate` / `'hood` / 尾空格 revision / verify（构建去重、归一化与词组用例真源） |
+| `sample-a.pdf`（8 页）· `sample-b.pdf`（4 页） | `npm run fixtures`（pdf-lib）生成的带文字层多页 PDF；sample-b 兼作失败重试行为脚本页 |
+
+高频稳定选择器：书库 `#library-tbody tr`、`#import-input`；阅读器 `#viewer[data-zoom]`、`#page-input` / `#page-next` / `#zoom-in`；解析面板 `#parse-content`（`.parse-block[data-block-id=…]`、`.parse-region[data-region-id=…]`（`.region-label`）、`.parse-text-unit[data-text-unit-id=…]`）与原页覆盖框 `.page-region-box[data-region-id=…]` / `.page-block-box[data-block-id=…]`（`.hot` / `.active`）；内联状态 `#parse-state .parse-entry[data-page-status=…]`（`.parse-entry-badge` / `.parse-entry-retry` / `.parse-entry-reparse`）；查询浮层 `#query-popover`（`#qp-result .translation-text` / `#qp-status` / `#qp-source` / `#qp-save` / `#qp-save-status`）与整词选择 `.q-word.q-selected`；保存产物 `.block-translation[data-block-id=…][data-source-kind=…]`、`.word-note`；批量与状态 `#parse-batch-status` / `#batch-reparse-all` / `#batch-retry-failed`、`#bundle-status` / `#bundle-dialog`、`.parse-legacy-hint`。
+
 ## 测试边界
 
 按父规格 Testing Decisions：**浏览器完整操作流程为主要测试边界**；日常自动化使用固定数据，不依赖外部服务；外部能力（Docling）通过固定结果和真实接入两层验证。
