@@ -620,10 +620,25 @@ test('解析不可用查词：浮层 409 明确提示 + 重试恢复（主流程
 
   // 重新解析恢复解析成果（相同内容 → parseId 不变）。点击浮层外按钮会先关闭浮层
   //（预期的浮层交互）；解析恢复后重新选择即恢复正常查词（主流程不受阻断）。
+  // 恢复等待不能用 UI 的 succeeded 状态：服务端删除记录后 UI 条目仍是删除前遗留的
+  // 陈旧 succeeded（客户端在 reparse 202 返回后才翻转 running），在其上锁存会与异步
+  // 重解析赛跑（曾致 CI 查词在受理后 +30ms 打到 409）。先等受理翻转（running/queued），
+  // 再以服务端真值轮询到记录就绪（受理前状态只会是 idle，不会提前命中）。
   await page.locator('.parse-entry-reparse').click();
-  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
-    timeout: 15000,
-  });
+  await expect(
+    page.locator(
+      '#parse-state .parse-entry[data-page-status="running"], #parse-state .parse-entry[data-page-status="queued"]',
+    ),
+  ).toBeVisible({ timeout: 15000 });
+  await expect
+    .poll(
+      async () => {
+        const res = await fetch(`${service.base}/api/documents/${docId}/pages/4/parse`);
+        return (await res.json()).status;
+      },
+      { timeout: 15000 },
+    )
+    .toBe('succeeded');
   await expect(page.locator('#query-popover')).toBeHidden();
   await clickWord(page, 'Hovering');
   await expect(page.locator('.qp-explanation')).toContainText('【释】');
