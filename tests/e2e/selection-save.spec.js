@@ -13,6 +13,8 @@ const LEGACY_DOC = path.resolve('tests/fixtures/docling/default-page.json');
 const WORD_BOUNDARY_DOC = path.resolve('tests/fixtures/docling/word-boundary-page.json');
 const FIXTURE_CSV = path.resolve('tests/fixtures/dict/ecdict-fixture.csv');
 const TEST_KEY = 'test-selection-save-browser';
+/** page-3.json：旧版块列表（无 layout），含多容器列表/表格块（PR65 Fix1 用例）。 */
+const PAGE3_DOC = path.resolve('tests/fixtures/docling/page-3.json');
 
 /** default-page.json 第 1/2 段原文（旧版块列表用例的独立真源）。 */
 const LEGACY_B1 = JSON.parse(fs.readFileSync(LEGACY_DOC, 'utf8')).texts[1].text;
@@ -46,7 +48,7 @@ test.beforeAll(async () => {
     translate: (text) => (text.startsWith('Word:') ? '【释】LLM explanation' : `【译】${text}`),
   });
   docling = await startMockDocling({
-    byPage: { 1: LAYOUT_DOC, 2: LEGACY_DOC, 3: WORD_BOUNDARY_DOC, 4: LAYOUT_DOC },
+    byPage: { 1: LAYOUT_DOC, 2: LEGACY_DOC, 3: WORD_BOUNDARY_DOC, 4: LAYOUT_DOC, 5: PAGE3_DOC },
   });
   service = await startService({
     env: {
@@ -183,6 +185,19 @@ async function notesAfterAnchor(page, anchorId) {
 async function saveFromPopover(page) {
   await page.locator('#qp-save').click();
   await expect(page.locator('#qp-save-status')).toBeVisible();
+}
+
+/** 把指定来源单元/块滚到内容区中部（浮层未打开时滚动不影响状态；wordRect 随后取新坐标）。 */
+async function scrollUnitToCenter(page, unitId) {
+  await page.evaluate((unitId) => {
+    const content = document.getElementById('parse-content');
+    const unit = document.querySelector(
+      `.parse-block[data-block-id="${unitId}"], .parse-text-unit[data-text-unit-id="${unitId}"]`,
+    );
+    const cr = content.getBoundingClientRect();
+    const ur = unit.getBoundingClientRect();
+    content.scrollTop += ur.top - cr.top - cr.height / 2;
+  }, unitId);
 }
 
 /** 来源范围词高亮快照：返回每个词的 { text, unitId, linked }（linked = .q-linked-source）。 */
@@ -625,4 +640,198 @@ test('回归：区域译文、双向联动与查询缓存不受保存/删除影�
   const detailText = await page.evaluate(() => window.getSelection().toString());
   expect(detailText).toContain('preserved');
   expect(detailText).toContain('Clicking');
+});
+
+test('删除悬停中的保存块：成功移除清理来源关联高亮，普通选区不受影响（PR65 Fix1 B1）', async ({ page }) => {
+  await openReader(page);
+  // 在另一张卡片正文内建立普通文字选区（不涉及整词选择引擎与查询浮层）。
+  const selCard = page.locator('.word-note', { hasText: '【译】layout regions' });
+  await expect(selCard).toBeVisible();
+  const selBox = await selCard.locator('.word-note-text').boundingBox();
+  await page.mouse.move(selBox.x + 4, selBox.y + selBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(selBox.x + 110, selBox.y + selBox.height / 2, { steps: 4 });
+  await page.mouse.up();
+  const selectionBefore = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+  expect(selectionBefore.length).toBeGreaterThan(0);
+
+  // 悬停 'Region frames' 卡片（t8 范围）→ 来源关联高亮亮起。
+  const t8Note = (await pageNotes()).find((n) => n.anchorUnitId === 't8');
+  expect(t8Note).toBeTruthy();
+  const card = page.locator(`.word-note[data-note-id="${t8Note.id}"]`);
+  await card.hover();
+  const linked = (await linkedWordsSnapshot(page)).filter((w) => w.linked);
+  expect(linked.map((w) => `${w.unitId}:${w.text}`)).toEqual(['t8:Region', 't8:frames']);
+
+  // 点击该卡片「删除」：成功移除 → 来源临时关联高亮被清理（不残留）。
+  await card.locator('.word-note-delete').click();
+  await expect(card).toHaveCount(0);
+  expect((await linkedWordsSnapshot(page)).filter((w) => w.linked)).toEqual([]);
+  // 有效选区不受删除清理影响（普通文字选区原样保留）。
+  const selectionAfter = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+  expect(selectionAfter).toBe(selectionBefore);
+  // 服务端已删除（重开不恢复由既有用例覆盖，此处看服务端集合）。
+  expect((await pageNotes()).map((n) => n.id)).not.toContain(t8Note.id);
+});
+
+test('删除失败（409）保留卡片与来源关联高亮；恢复后重试成功并清理（PR65 Fix1 B1）', async ({ page }) => {
+  await openReader(page);
+  const targetId = (await pageNotes()).find((n) => n.anchorUnitId === 't6')?.id;
+  expect(targetId).toBeTruthy();
+  const card = page.locator(`.word-note[data-note-id="${targetId}"]`);
+  // 删除期间解析记录被外部删除：DELETE 409 → 卡片保留。
+  fs.rmSync(path.join(service.dataDir, 'parses', docId, 'page-1.json'), { force: true });
+  await card.hover();
+  expect((await linkedWordsSnapshot(page)).filter((w) => w.linked).length).toBeGreaterThan(0);
+  await card.locator('.word-note-delete').click();
+  await expect(card.locator('.word-note-error')).toBeVisible();
+  await expect(card).toHaveCount(1);
+  // 失败保留：卡片仍在且仍在悬停中 → 来源关联高亮不被清理。
+  expect((await linkedWordsSnapshot(page)).filter((w) => w.linked).length).toBeGreaterThan(0);
+
+  // 恢复解析记录（相同内容重解析）→ 重试删除成功 → 来源关联高亮清理。
+  await page.locator('.parse-entry-reparse').click();
+  await expect
+    .poll(async () => {
+      const r = await fetch(`${service.base}/api/documents/${docId}/pages/1/parse`);
+      return (await r.json()).status;
+    })
+    .toBe('succeeded');
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
+    timeout: 15000,
+  });
+  await expect(card).toHaveCount(1); // 同内容替换不清产物（重渲染后卡片重建）
+  await card.hover(); // 重渲染后卡片为新元素：重新悬停建立关联
+  expect((await linkedWordsSnapshot(page)).filter((w) => w.linked).length).toBeGreaterThan(0);
+  await card.locator('.word-note-delete').click();
+  await expect(card).toHaveCount(0);
+  expect((await linkedWordsSnapshot(page)).filter((w) => w.linked)).toEqual([]);
+  expect((await pageNotes()).map((n) => n.id)).not.toContain(targetId);
+});
+
+test('旧版多容器块（列表/表格）：容器级来源范围、悬停准确高亮、正反向与重开恢复（PR65 Fix1 B2）', async ({
+  page,
+}) => {
+  await openReader(page);
+  await gotoPage(page, 5); // page-3.json：旧版块列表（无 layout），b2 列表 2 个 li、b3 表格 12 个 td/th
+  expect(await pageNotes(5)).toEqual([]);
+
+  // 在第 2 个 li 内拖选 'Verify the service' → 保存：范围容器级（b2.1），锚点仍为最后来源块。
+  await scrollUnitToCenter(page, 'b2');
+  await dragWordTo(page, 'Verify', 'service');
+  await expect(page.locator('#qp-result .translation-text')).toHaveText('【译】Verify the service');
+  await saveFromPopover(page);
+  await expect(page.locator('#qp-save-status')).toContainText('已保存');
+  expect(await anchorIdOf(page, 'Verify')).toBe('b2'); // 插入锚点 = 正文顺序最后来源块（不变）
+  let saved = await pageNotes(5);
+  expect(saved).toHaveLength(1);
+  expect(saved[0].sourceRanges).toEqual([{ unitId: 'b2.1', textStart: 0, textEnd: 18 }]);
+  await page.keyboard.press('Escape'); // 关闭浮层避免遮挡悬停
+  // 悬停：只亮第 2 个 li 内被选词；第 1 个 li 的词（Check/cabin/pressure…）不亮。
+  const li2Card = page.locator(`.word-note[data-note-id="${saved[0].id}"]`);
+  await li2Card.hover();
+  let linked = (await linkedWordsSnapshot(page)).filter((w) => w.linked);
+  expect(linked.map((w) => `${w.unitId}:${w.text}`)).toEqual(['b2:Verify', 'b2:the', 'b2:service']);
+  await page.mouse.move(10, 10);
+  expect((await linkedWordsSnapshot(page)).filter((w) => w.linked)).toEqual([]);
+
+  // 表格第 2 行后列（r1,c2 容器序 5）内拖选 'Chapter 3' → 保存 → 范围容器级（b3.5）。
+  await page.keyboard.press('Escape');
+  await scrollUnitToCenter(page, 'b3');
+  await dragWordTo(page, 'Chapter', '3', { fromOccurrence: 1 });
+  await expect(page.locator('#qp-result .translation-text')).toHaveText('【译】Chapter 3');
+  await saveFromPopover(page);
+  await expect(page.locator('#qp-save-status')).toContainText('已保存');
+  saved = await pageNotes(5);
+  expect(saved).toHaveLength(2);
+  expect(saved[1].sourceRanges).toEqual([{ unitId: 'b3.5', textStart: 0, textEnd: 9 }]);
+  await page.keyboard.press('Escape'); // 关闭浮层避免遮挡悬停
+  const tdCard = page.locator(`.word-note[data-note-id="${saved[1].id}"]`);
+  await tdCard.hover();
+  linked = (await linkedWordsSnapshot(page)).filter((w) => w.linked);
+  expect(linked.map((w) => `${w.unitId}:${w.text}`)).toEqual(['b3:Chapter', 'b3:3']);
+  await page.mouse.move(10, 10);
+
+  // 跨容器正向拖选（li1 → li2）：两段容器级范围；反向拖选同文本命中缓存零新请求。
+  await scrollUnitToCenter(page, 'b2');
+  const callsBefore = minimax.chatCalls();
+  await dragWordTo(page, 'pressure', 'Verify');
+  await expect(page.locator('#qp-result .translation-text')).toHaveText('【译】pressure indicator Verify');
+  expect(minimax.chatCalls()).toBe(callsBefore + 1);
+  await saveFromPopover(page);
+  await expect(page.locator('#qp-save-status')).toContainText('已保存');
+  saved = await pageNotes(5);
+  expect(saved).toHaveLength(3);
+  expect(saved[2].sourceRanges).toEqual([
+    { unitId: 'b2.0', textStart: 16, textEnd: 34 },
+    { unitId: 'b2.1', textStart: 0, textEnd: 6 },
+  ]);
+  await page.keyboard.press('Escape'); // 关闭浮层避免遮挡悬停
+  const crossCard = page.locator(`.word-note[data-note-id="${saved[2].id}"]`);
+  await crossCard.hover();
+  linked = (await linkedWordsSnapshot(page)).filter((w) => w.linked);
+  expect(linked.map((w) => `${w.unitId}:${w.text}`)).toEqual(['b2:pressure', 'b2:indicator', 'b2:Verify']);
+  await page.keyboard.press('Escape');
+  const reverseCalls = minimax.chatCalls();
+  await dragWordTo(page, 'Verify', 'pressure'); // 反向：组合文本按正文顺序一致
+  await expect(page.locator('#qp-result .translation-text')).toHaveText('【译】pressure indicator Verify');
+  expect(minimax.chatCalls()).toBe(reverseCalls); // 会话缓存复用
+  await saveFromPopover(page);
+  await expect(page.locator('#qp-save-status')).toContainText('已保存过');
+  expect(await pageNotes(5)).toHaveLength(3); // 同身份无新增块
+  await expect(page.locator('.word-note.is-located')).toHaveCount(1);
+
+  // 重开文档：容器级关联持久恢复，逐卡悬停各自准确高亮。
+  await page.goto(`${service.base}/#/`);
+  await openReader(page);
+  await gotoPage(page, 5);
+  expect(await pageNotes(5)).toHaveLength(3);
+  const restoredLi2 = page.locator(`.word-note[data-note-id="${saved[0].id}"]`);
+  await restoredLi2.hover();
+  linked = (await linkedWordsSnapshot(page)).filter((w) => w.linked);
+  expect(linked.map((w) => `${w.unitId}:${w.text}`)).toEqual(['b2:Verify', 'b2:the', 'b2:service']);
+  await page.mouse.move(10, 10);
+  const restoredCross = page.locator(`.word-note[data-note-id="${saved[2].id}"]`);
+  await restoredCross.hover();
+  linked = (await linkedWordsSnapshot(page)).filter((w) => w.linked);
+  expect(linked.map((w) => `${w.unitId}:${w.text}`)).toEqual(['b2:pressure', 'b2:indicator', 'b2:Verify']);
+  await page.mouse.move(10, 10);
+  expect((await linkedWordsSnapshot(page)).filter((w) => w.linked)).toEqual([]);
+});
+
+test('解析替换批量移除悬停中的产物块：来源关联高亮随批量清理不残留（PR65 Fix1 B1）', async ({ page }) => {
+  await openReader(page);
+  // 前序用例已删除 t6/t8 卡片：悬停现存 t7 卡（preserved Clicking alternate）。
+  const t7Note = (await pageNotes()).find((n) => n.anchorUnitId === 't7');
+  expect(t7Note).toBeTruthy();
+  const card = page.locator(`.word-note[data-note-id="${t7Note.id}"]`);
+  await expect(card).toBeVisible();
+  await card.hover();
+  expect((await linkedWordsSnapshot(page)).filter((w) => w.linked).length).toBeGreaterThan(0);
+  // 解析替换（不同内容 → 新 parseId）在替换完成前保持悬停（fetch 触发、不移动鼠标）。
+  const oldParseId = (
+    await (await fetch(`${service.base}/api/documents/${docId}/pages/1/parse/result`)).json()
+  ).parse.parseId;
+  docling.setBehavior([{ mode: 'success', document: WORD_BOUNDARY_DOC }]);
+  try {
+    await page.evaluate(async (docIdValue) => {
+      await fetch(`/api/documents/${docIdValue}/pages/1/reparse`, { method: 'POST' });
+    }, docId);
+    // 轮询新 parseId 生效（succeeded 状态在任务启动前即存在，不能作为完成信号）。
+    await expect
+      .poll(async () => {
+        const r = await fetch(`${service.base}/api/documents/${docId}/pages/1/parse/result`);
+        if (!r.ok) return null;
+        return (await r.json()).parse.parseId;
+      })
+      .not.toBe(oldParseId);
+  } finally {
+    docling.setBehavior(null);
+  }
+  // 面板感知替换（fetch 触发不经面板按钮，面板不自刷新）→ 内容重渲染；产物层
+  // 批量移除路径（parseId 变化分支）同步清理关联高亮。替换后：无旧卡片、无残留。
+  await gotoPage(page, 2);
+  await gotoPage(page, 1);
+  await expect(page.locator('.word-note')).toHaveCount(0); // 新 parseId 空集合
+  expect((await linkedWordsSnapshot(page)).filter((w) => w.linked)).toEqual([]);
 });

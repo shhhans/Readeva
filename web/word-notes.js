@@ -92,7 +92,10 @@ export class WordNotes {
     if (replaced) {
       this.generation += 1;
       this.fetchToken += 1;
+      // 批量移除（PR65 Fix1 B1）：先清理每张卡片的来源临时关联高亮再移除，
+      // 避免节点移除不派发 mouseleave 导致高亮残留在原文词上。
       this.blocksEl.querySelectorAll('.word-note').forEach((el) => {
+        this.clearSourceHighlight(el);
         el.remove();
       });
     }
@@ -142,7 +145,7 @@ export class WordNotes {
 
   /* ---------------- 渲染与定位 ---------------- */
 
-  /** 来源锚点元素：文字单元（区域树）或旧版内容块。 */
+  /** 来源锚点元素：文字单元（区域树）或旧版内容块（插入锚点恒为块/单元级）。 */
   getAnchorEl(anchorUnitId) {
     if (!anchorUnitId) return null;
     if (!/^[\w.-]{1,64}$/.test(String(anchorUnitId))) return null;
@@ -150,6 +153,28 @@ export class WordNotes {
     return this.blocksEl.querySelector(
       `.parse-text-unit[data-text-unit-id="${sel}"], .parse-block[data-block-id="${sel}"]`,
     );
+  }
+
+  /**
+   * 来源范围单元元素（PR65 Fix1 容器级粒度）：`块 id.容器序号`（旧版/未映射多容器块
+   * 的具体 li/td）解析为该块内第 N 个文本容器；无点号的 id 解析为文字单元或内容块
+   * 元素（旧产物块级范围由调用方回退块内首个容器）。解析不到（块缺失/序号越界）
+   * 返回 null，该段范围跳过。
+   */
+  getRangeEl(unitId) {
+    if (!unitId || !/^[\w.-]{1,64}$/.test(String(unitId))) return null;
+    const id = String(unitId);
+    const dot = id.indexOf('.');
+    if (dot > 0 && dot < id.length - 1) {
+      const index = Number(id.slice(dot + 1));
+      if (!Number.isInteger(index) || index < 0) return null;
+      const block = this.blocksEl.querySelector(
+        `.parse-block[data-block-id="${escapeSelector(id.slice(0, dot))}"]`,
+      );
+      if (!block) return null;
+      return block.querySelectorAll('[data-q-text]')[index] ?? null;
+    }
+    return this.getAnchorEl(id);
   }
 
   getNoteEl(id) {
@@ -206,6 +231,9 @@ export class WordNotes {
     try {
       await requestDeleteWordNote(this.docId, this.page, card.dataset.noteId ?? '', this.parseId);
       if (generation !== this.generation) return;
+      // 成功移除前清理来源临时关联高亮（PR65 Fix1 B1）：节点移除不派发 mouseleave，
+      // 显式清理避免高亮残留在原文词上；失败路径不清（卡片保留，悬停关联仍在）。
+      this.clearSourceHighlight(card);
       card.remove();
     } catch (err) {
       if (generation !== this.generation) return;
@@ -287,17 +315,21 @@ export class WordNotes {
   }
 
   /**
-   * 来源范围临时关联高亮：按产物 sourceRanges 找到各来源单元内的词 span，与区间
-   * 相交者加 .q-linked-source（暖砂底色）。仅记录本块高亮的词，移出时精确还原，
-   * 不影响其他产物的高亮、拖选预览或选中态。
+   * 来源范围临时关联高亮：按产物 sourceRanges 找到各范围单元内的词 span，与区间
+   * 相交者加 .q-linked-source（暖砂底色）。范围单元经 getRangeEl 解析（PR65 Fix1
+   * 容器级粒度：多容器块的「块 id.序号」直接命中容器；旧产物块级范围回退块内首个
+   * 容器；文字单元内取其唯一容器）。仅记录本块高亮的词，移出时精确还原，不影响
+   * 其他产物的高亮、拖选预览或选中态。
    */
   setSourceHighlight(card, note, active) {
     if (active) {
       const words = [];
       for (const range of note.sourceRanges ?? []) {
-        const unit = this.getAnchorEl(range.unitId);
+        const unit = this.getRangeEl(range.unitId);
         if (!unit) continue;
-        const container = unit.querySelector('[data-q-text]') ?? unit;
+        const container = unit.hasAttribute('data-q-text')
+          ? unit
+          : (unit.querySelector('[data-q-text]') ?? unit);
         for (const word of container.querySelectorAll('.q-word')) {
           const start = Number(word.dataset.qStart ?? 0);
           const end = start + (word.textContent?.length ?? 0);
@@ -309,8 +341,17 @@ export class WordNotes {
       }
       card.linkedWords = words;
     } else {
-      for (const word of card.linkedWords ?? []) word.classList.remove('q-linked-source');
-      delete card.linkedWords;
+      this.clearSourceHighlight(card);
     }
+  }
+
+  /**
+   * 清理本卡片的来源临时关联高亮（精确还原）：只移除本卡片记录的词上的
+   * .q-linked-source，不动 .q-selected、原生选区或其他卡片的高亮（PR65 Fix1 B1：
+   * 删除成功/批量移除路径复用，节点移除不派发 mouseleave，必须显式清理）。
+   */
+  clearSourceHighlight(card) {
+    for (const word of card?.linkedWords ?? []) word.classList.remove('q-linked-source');
+    delete card?.linkedWords;
   }
 }

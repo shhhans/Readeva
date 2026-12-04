@@ -220,17 +220,22 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 
 补充：暖砂默认配色（悬浮/来源 `#F7F0DF`、选中 `#EAD7A5`、强调 `#8A6B30`）由 word-notes.spec 专例断言（悬浮底色、选中底色、浮层来源标签与保存入口、产物定位轮廓强调色），selection-query.spec 悬浮用例同步更新为暖砂向量；`scripts/build-dictionary.mjs` 目录换入增加 EPERM/EBUSY/EACCES 有限重试（Windows 原子换入瞬态锁，与 `server/fs-utils.js` 同既有模式，修复间歇性 beforeAll 误报）。全部 250 用例 Windows 本机 `npx playwright test` 全绿（约 10.5 分钟，串行单 worker）。mock LLM 证据不作为真实模型质量证据；真实 MiniMax 接入验证沿用 `scripts/verify-real-minimax.mjs`（本轮未重跑）。
 
-### 选文译文保存与原文关联高亮（Issue #57）
+### 选文译文保存与原文关联高亮（Issue #57，PR65 Fix1 增量复审后修复）
 
-新增文件：`tests/e2e/selection-save.spec.js`（浏览器完整操作，主要证据，12 例串行）；扩展：`tests/e2e/word-notes-api.spec.js`（服务级黑盒，Issue #57 选文译文契约组）、`tests/e2e/word-notes.spec.js`（预览保存入口用例适配）。变更文件：`server/word-notes.js`（kind 枚举）、`server/index.js`（POST sourceText 规范字段 + word 别名 + targetLanguage 注记）、`server/bundle.js`（kind=translation 与 targetLanguage 校验）、`web/api.js`、`web/selection-query.js`（保存译文入口与保存载荷）、`web/word-notes.js`（译文卡片渲染 + 来源范围关联高亮）、`web/styles.css`（`.q-linked-source` 暖砂关联底色）。固定词典 fixture + 可控 mock MiniMax + 固定 mock Docling，不依赖真实外部服务与密钥。
+新增文件：`tests/e2e/selection-save.spec.js`（浏览器完整操作，主要证据，16 例串行，含 Fix1 新增 4 例）；扩展：`tests/e2e/word-notes-api.spec.js`（服务级黑盒，Issue #57 选文译文契约组）、`tests/e2e/word-notes.spec.js`（预览保存入口用例适配）。变更文件：`server/word-notes.js`（kind 枚举）、`server/index.js`（POST sourceText 规范字段 + word 别名 + targetLanguage 注记）、`server/bundle.js`（kind=translation 与 targetLanguage 校验）、`web/api.js`、`web/selection-query.js`（保存译文入口与保存载荷）、`web/word-notes.js`（译文卡片渲染 + 来源范围关联高亮 + 删除/批量移除清理）、`web/word-selection.js`（容器级范围单元 id）、`web/styles.css`（`.q-linked-source` 暖砂关联底色）。固定词典 fixture + 可控 mock MiniMax + 固定 mock Docling，不依赖真实外部服务与密钥。
+
+**PR65 Fix1（两阻塞修复，接口 TDD RED→GREEN，浏览器 E2E 复现并验证）**：
+
+- **Fix1 B1（Spec 阻塞：删除悬停中的保存块后来源高亮残留）**：机理 = 节点移除不派发 mouseleave。修复 = 删除成功与解析替换批量移除（parseId 变化分支）移除卡片前显式 `clearSourceHighlight(card)`（仅清理该卡片记录的词，不动 `.q-selected`/原生选区/其他卡片）；删除失败不清（卡片保留、悬停关联仍在）。E2E：「删除悬停中的保存块」（RED 实测残留 [t8:Region, t8:frames] → 修复后清零、普通文字选区保留）、「删除失败（409）保留卡片与来源关联高亮；恢复后重试成功并清理」、「解析替换批量移除」（替换后无残留；注：批量分支被内容重渲染掩盖，属防御性清理，E2E 覆盖端到端路径）。
+- **Fix1 B2（Standards 补查阻塞：旧版/未映射多容器块悬停错亮首容器）**：机理 = 范围偏移相对具体 li/td 容器而落库 unitId 为块级，悬停解析只取块内首个容器。修复 = 采纳补查 Path A：`web/word-selection.js` 范围单元改为容器级标识（多容器块 → `块 id.容器序号`，如 `b2.1`；单容器块/文字单元不变）；`web/word-notes.js` `getRangeEl` 按容器序号解析、旧产物块级范围回退首容器。插入锚点仍正文顺序最后来源单元（块级）；内容身份 SHA 不变（范围不参与身份）；旧保存产物/旧成果包兼容（服务端 id 形态校验已允许点号，服务端零改动）。**历史边界：容器级标识自本修复起生效，此前旧产物的块级范围未记录容器归属、无法恢复原容器（不回填、不猜测），悬停按首容器回退**。E2E：「旧版多容器块（列表/表格）」（page-3.json：第 2 个 li 内拖选 → 范围 `b2.1`、悬停只亮被选词；表格 td 容器序 5 → `b3.5`；跨容器正反向拖选 → 两段范围 `b2.0`/`b2.1` + 缓存零新请求 + duplicated；重开后逐卡悬停关联恢复）。
 
 | # | Issue #57 验收标准 | 用例与关键断言 |
 | --- | --- | --- |
 | 1 | 仅显式保存成功结果才插入持久块；单单元紧随该单元，跨单元/区域紧随最后被选单元；反向拖选按正文顺序锚定 | selection-save「单元内拖选保存」（t5 锚点 + 范围字面向量 21..47）、「跨单元与跨区域拖选保存」（t6/t7 锚点；`#parse-blocks` 末尾非产物块；服务端范围 [t6 30..39, t7 0..8]）、「反向拖选保存」（反向拖选保存命中已保存产物、锚点仍 t7） |
 | 2 | 真实来源范围与锚点持久恢复；跨区域译文不落内容列表末尾 | 「重启服务后恢复」：stopService→startService 同数据目录重开，锚点/范围/身份逐字段一致且悬停关联照常；word-notes-api「成果包含 kind=translation 产物」导出→导入第二服务恢复同身份/锚点/范围/targetLanguage；用例 2「不落末尾」直证 |
-| 3 | 悬停保存块仅对应原文范围高亮；移出结束关联保持有效选区；保存块文字普通复制 | 「悬停保存译文块」：`.q-linked-source` 恰为 [t6:preserved, t7:Clicking]、计算色 rgb(247,240,223)，范围外词不亮；悬停期间 `.q-selected` 保持；移出后关联清零且原生选区仍在；「保存块文字普通选择复制」：块内拖选复制成功且不触发新浮层 |
+| 3 | 悬停保存块仅对应原文范围高亮；移出结束关联保持有效选区；保存块文字普通复制 | 「悬停保存译文块」：`.q-linked-source` 恰为 [t6:preserved, t7:Clicking]、计算色 rgb(247,240,223)，范围外词不亮；悬停期间 `.q-selected` 保持；移出后关联清零且原生选区仍在；「保存块文字普通选择复制」：块内拖选复制成功且不触发新浮层；**Fix1 B2**：「旧版多容器块」（第 2 个 li / td 容器内保存 → 悬停只亮被选容器内被选词，首容器词不亮；跨容器两段范围各自命中；重开恢复） |
 | 4 | SHA 去重定位已有块保持原位置；原文或结果不同并存；位置不参与摘要 | 「反向拖选保存」（同文同结果 duplicated 定位已有块、无新增块）、「原文或结果不同可并存」（重开后同锚点第二块、不同原文同结果并存）；API「身份不含查询类型」跨种类同内容同身份、成果包导入后同内容保存仍 duplicated（#56 既有） |
-| 5 | 逐块删除持久生效；保存/删除失败可识别可重试；未成功不呈现为已保存/已删除 | 「保存失败可重试」（解析记录删除 → 409 就地提示 + 失败零写入落盘直证 + 恢复后重试成功）、「删除失败可重试」（DELETE 409 → 卡片保留 + 落盘不变 + 重试成功 + 重开不恢复）；「在途结果隔离」中未保存预览零产物 |
+| 5 | 逐块删除持久生效；保存/删除失败可识别可重试；未成功不呈现为已保存/已删除 | 「保存失败可重试」（解析记录删除 → 409 就地提示 + 失败零写入落盘直证 + 恢复后重试成功）、「删除失败可重试」（DELETE 409 → 卡片保留 + 落盘不变 + 重试成功 + 重开不恢复）；「在途结果隔离」中未保存预览零产物；**Fix1 B1**：「删除悬停中的保存块」（成功移除清理来源高亮、普通选区保留）、「删除失败（409）」（失败保留关联、重试成功清理）、「解析替换批量移除」（替换后无残留） |
 | 6 | 成果包往返、parseId 替换/保留、文档删除、旧译文兼容、在途结果隔离 | word-notes-api #57 组（成果包往返 + 非法 kind/targetLanguage 400 零写入）与 #56 既有生命周期组全绿（解析替换清除旧绑定、文档删除移除目录、无 wordNotes 旧格式包兼容、8 路并发保存串行链）；selection-save「在途结果隔离」（慢预览 Esc 后晚响应不重开、无自动保存） |
 | 7 | 浏览器串起完整流程；回归区域操作与双向联动；必要时 HTTP 黑盒 | selection-save 12 例全流程（拖选→保存→悬停→复制→重开/重启→删除）+「回归」用例（区域译文卡紧随区域节点、双向联动 `.page-text-box` active、缓存计数：重开后 +1 / 同页重复 +0）+ 既有 region-tree/selection-query/linkage 套件全量回归 |
 | 8 | 同步术语、产品说明及验收映射；35 条故事逐项覆盖 | GLOSSARY「保存产物/整词选择/查询浮层/临时查询」、architecture（数据模型/API/保存产物章节）、README 功能条目、本节映射表（下表）；mock 证据不作为真实 LLM/Docling 质量证明 |
@@ -269,13 +274,13 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 28 同原文同结果只保存一块 | #56/#57 | word-notes「重复保存定位已有块」；selection-save「反向拖选保存」；API 身份字面向量用例 |
 | 29 原文或结果不同并存 | #56/#57 | word-notes「同文不同答案并存」；selection-save「原文或结果不同可并存」；API 并存组 |
 | 30 重复保存定位已有块 | #56/#57 | word-notes「已保存过：已定位原有结果块」+ is-located 临时强调；selection-save「反向拖选保存」 |
-| 31 悬停块对应原文高亮 | #57 | selection-save「悬停保存译文块」（恰 [t6:preserved, t7:Clicking]，#F7F0DF）+ 重启用例恢复后照常 |
-| 32 逐块删除不影响其他 | #56/#57 | word-notes「逐块删除不影响其他产物与查询缓存」；selection-save 删除失败重试 + 删除后缓存命中 |
+| 31 悬停块对应原文高亮 | #57 | selection-save「悬停保存译文块」（恰 [t6:preserved, t7:Clicking]，#F7F0DF）+ 重启用例恢复后照常；Fix1：「旧版多容器块」（第 2 个 li/td 容器内保存 → 悬停只亮被选容器，不亮首容器；历史旧产物块级范围按首容器回退、无法恢复容器归属的边界据实记载） |
+| 32 逐块删除不影响其他 | #56/#57 | word-notes「逐块删除不影响其他产物与查询缓存」；selection-save 删除失败重试 + 删除后缓存命中；Fix1：删除成功/批量移除同步清理来源临时高亮（失败保留、选区不受影响） |
 | 33 重开恢复块及来源关联 | #56/#57 | word-notes「重开恢复」；selection-save「重启服务后恢复」（锚点/范围/悬停逐字段） |
 | 34 浮层与保存结果可复制 | #55/#56/#57 | selection-query「结果文字可普通选择复制」；selection-save「保存块文字普通选择复制」 |
 | 35 既有区域操作/双向联动/成果生命周期 | #55/#56/#57 | region-tree 16 例、translation-browser、linkage 6 例、bundle/delete/reparse 套件全量回归；selection-save「回归」用例（区域译文卡位置、联动 active、产物块共存） |
 
-补充：选文译文产物与单词释义产物共用同一存储/生命周期/成果包链路（kind 仅展示标注）；跨容器原生复制沿用 #55 既有单 Range 语义（Chromium 不支持多 Range 选区），查询纯度由词 span 组合保证并由 mock 请求文本直证；在途保存/删除的 409/404 防污染由服务端 `withDocLock` 双重校验保证（CODING_STANDARDS §4）。
+补充：选文译文产物与单词释义产物共用同一存储/生命周期/成果包链路（kind 仅展示标注）；跨容器原生复制沿用 #55 既有单 Range 语义（Chromium 不支持多 Range 选区），查询纯度由词 span 组合保证并由 mock 请求文本直证；在途保存/删除的 409/404 防污染由服务端 `withDocLock` 双重校验保证（CODING_STANDARDS §4）。Fix1 补充：来源范围单元为容器级标识（多容器块「块 id.序号」），旧产物块级范围按首容器回退且原容器归属无法恢复（历史元数据未记录，不回填不猜测）；删除成功/批量移除的来源高亮清理为显式调用（节点移除不派发 mouseleave），批量移除分支被内容重渲染掩盖、属防御性清理，E2E 覆盖端到端路径。
 
 ## 真实 Docling 与 MiniMax 接入验证
 

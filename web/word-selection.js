@@ -41,6 +41,28 @@ function sourceIdOf(wordEl) {
 }
 
 /**
+ * 来源范围单元 id（PR65 Fix1 容器级粒度）：范围偏移（data-q-start）相对具体文本
+ * 容器，而旧版/未映射块内可含多个容器（列表 li / 表格 th·td）——若只用块 id，
+ * 「块 id + 容器内偏移」无法区分同一块的不同容器，悬停会错亮首容器。因此：
+ * - 多容器块（≥2 个 [data-q-text]）内的词 → 「块 id.容器序号」（如 b2.1）；
+ * - 单容器块沿用块 id、文字单元沿用单元 id（与既有保存产物/成果包兼容）。
+ * 插入锚点仍用 sourceIdOf（正文顺序最后来源单元，块级），与本粒度无关。
+ */
+function rangeUnitIdOf(wordEl) {
+  const block = wordEl.closest('.parse-block');
+  if (block?.dataset.blockId) {
+    const root = wordEl.closest('[data-q-text]');
+    const containers = block.querySelectorAll('[data-q-text]');
+    if (root && containers.length > 1) {
+      const index = Array.prototype.indexOf.call(containers, root);
+      if (index >= 0) return `${block.dataset.blockId}.${index}`;
+    }
+    return block.dataset.blockId;
+  }
+  return sourceIdOf(wordEl);
+}
+
+/**
  * 右侧解析原文的整词选择引擎（Issue #55）：悬浮暖砂预览由 CSS :hover 完成（Issue #56 暖砂默认配色）；
  * 本引擎负责按下-拖动-释放的整词选择状态机：
  *
@@ -248,7 +270,7 @@ export class WordSelection {
       const end = Number(last.dataset.qStart ?? start) + (last.textContent?.length ?? 0);
       segments.push(full.slice(start, end));
       ranges.push({
-        unitId: sourceIdOf(first),
+        unitId: rangeUnitIdOf(first),
         textStart: start,
         textEnd: end,
         words: group.words.map((el) => ({ text: el.textContent, start: Number(el.dataset.qStart ?? 0) })),
