@@ -43,7 +43,7 @@
 
 ## 提交前本地自检
 
-- **pre-commit 钩子自动安装**：`npm install` 经 `prepare` 生命周期执行 `git config core.hooksPath .githooks`（相对路径按各 clone/worktree 自身根目录解析，钩子随版本库走、无拷贝失效问题；已存在其他 `core.hooksPath` 时跳过不覆盖；分支上没有 `.githooks/` 的 worktree 不受影响）；无 `.git` 环境自动跳过、`npm install`/`npm ci` 不受影响，也可手动 `npm run prepare` 激活。
+- **pre-commit 钩子自动安装**：`npm install` 经 `prepare` 生命周期执行 `git config core.hooksPath .githooks`（相对路径按各 clone/worktree 自身根目录解析，钩子随版本库走、无拷贝失效问题；任何作用域（system/global/local）已存在 `core.hooksPath` 时跳过不覆盖、不遮蔽用户 global/system 配置；分支上没有 `.githooks/` 的 worktree 不受影响）；无 `.git` 环境自动跳过、`npm install`/`npm ci` 不受影响，也可手动 `npm run prepare` 激活。
 - **钩子行为**：暂存任意改动即运行 `npm run check`，失败非零退出并提示 `npm run format`，钩子不自动改写工作区；暂存 `docling_service/`、`tests/python/` 下 `.py` 时追加 Ruff `check` + `format --check`，本地 `ruff` 优先、缺失时回退 `uvx ruff==0.17.6`，缺工具同样明确非零退出。
 
 本仓库统一使用 **LF** 行尾（由 `.gitattributes` 的 `* text=auto eol=lf` 与 Biome `formatter.lineEnding: "lf"` 共同约束，确保 Windows 与 Linux CI 一致通过）。

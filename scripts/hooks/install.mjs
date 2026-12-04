@@ -9,7 +9,10 @@
 //   to a missing directory and simply run no hooks, matching their prior behavior.
 // - A relative hooksPath also avoids writing absolute paths into the shared git
 //   config, keeping clones portable across machines and worktrees.
-// - An existing core.hooksPath pointing elsewhere is respected, never overridden.
+// - An existing core.hooksPath at ANY scope (system/global/local/worktree) is
+//   respected, never overridden: prepare only writes the repository-local value
+//   when no scope configures it, so a user's own global/system hook setup is
+//   never shadowed (local config would take precedence over it).
 // - Safe without .git (exported trees, artifact installs): skips with a log so
 //   `npm install` / `npm ci` still succeed.
 import { spawnSync } from 'node:child_process';
@@ -38,17 +41,26 @@ function git(args) {
   return spawnSync('git', args, { cwd: packageRoot, encoding: 'utf8' });
 }
 
-const current = git(['config', '--local', '--get', 'core.hooksPath']);
-if (current.error || current.status > 1) {
-  skip(`git config failed — pre-commit hook not activated. ${(current.stderr ?? '').trim()}`);
+// Probe every config scope (system/global/local/worktree): local would shadow a
+// user's global/system core.hooksPath, so the local value must only be written
+// when no scope already configures it.
+const probe = git(['config', '--show-scope', '--get-all', 'core.hooksPath']);
+if (probe.error || probe.status > 1) {
+  skip(`git config failed — pre-commit hook not activated. ${(probe.stderr ?? '').trim()}`);
 }
-if (current.status === 0) {
-  const existing = current.stdout.trim();
-  if (existing === HOOKS_PATH) {
-    skip(`core.hooksPath already points to ${HOOKS_PATH} — nothing to do.`);
+if (probe.status === 0) {
+  const entries = probe.stdout
+    .trim()
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.includes('\t'));
+  const scopes = [...new Set(entries.map((entry) => entry.slice(0, entry.indexOf('\t'))))];
+  const values = entries.map((entry) => entry.slice(entry.indexOf('\t') + 1));
+  if (entries.length === 1 && scopes[0] === 'local' && values[0] === HOOKS_PATH) {
+    skip(`core.hooksPath already points to ${HOOKS_PATH} (local) — nothing to do.`);
   }
   skip(
-    `Existing core.hooksPath "${existing}" found — leaving it untouched; point it at ${HOOKS_PATH} manually if intended.`,
+    `Existing core.hooksPath at ${scopes.join(', ')} scope (${values.join(', ')}) — leaving it untouched so the user's existing hooks are not shadowed; point it at ${HOOKS_PATH} manually if intended.`,
   );
 }
 
@@ -57,5 +69,5 @@ if (set.error || set.status !== 0) {
   skip(`git config write failed — pre-commit hook not activated. ${(set.stderr ?? '').trim()}`);
 }
 console.log(
-  `[install-hooks] Activated pre-commit hook: core.hooksPath -> ${HOOKS_PATH} (per working tree, versioned).`,
+  `[install-hooks] Activated pre-commit hook: local core.hooksPath -> ${HOOKS_PATH} (no other scope configures core.hooksPath; per working tree, versioned).`,
 );
