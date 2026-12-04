@@ -1,0 +1,9 @@
+#!/bin/sh
+# Readeva pre-commit shim (readeva-managed-hook).
+# Thin delegate: the hook logic lives in the versioned scripts/hooks/pre-commit.mjs.
+# Git runs this file directly (core.hooksPath -> .githooks, activated by
+# scripts/hooks/install.mjs via the npm prepare lifecycle); relative paths resolve
+# per working tree, so every worktree/clone uses its own checked-out hook.
+# The resolved root is passed as argv to avoid a duplicate git rev-parse spawn.
+root=$(git rev-parse --show-toplevel) || exit 1
+exec node "$root/scripts/hooks/pre-commit.mjs" "$root"

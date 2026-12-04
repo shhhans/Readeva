@@ -14,7 +14,8 @@
     "format": "biome format --write",
     "format:check": "biome format",
     "check": "biome check",
-    "test": "playwright test"
+    "test": "playwright test",
+    "prepare": "node scripts/hooks/install.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",
