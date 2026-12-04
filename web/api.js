@@ -190,6 +190,36 @@ export function requestDeleteTranslation(id, page, { parseId, source, targetLang
   });
 }
 
+/* ---------------- 保存产物：单词释义（Issue #56） ---------------- */
+
+/** 当前页解析绑定的全部保存产物（重开恢复的数据源）。 */
+export const fetchPageWordNotes = (id, page) => request(`/api/documents/${id}/pages/${page}/word-notes`);
+
+/**
+ * 显式保存查词结果（Issue #56）：仅成功结果可保存。201 新产物落盘；200 duplicated
+ * 命中已有产物（响应携带原块，客户端定位已有块、保持原插入位置）；400/404/409
+ * 同译文接口语义。产物身份由服务端按原文与结果内容计算（位置/时间/查询类型不参与）。
+ */
+export function requestSaveWordNote(
+  id,
+  page,
+  { parseId, word, resultText, kind, model, anchorUnitId, sourceRanges },
+) {
+  return request(`/api/documents/${id}/pages/${page}/word-notes`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ parseId, word, resultText, kind, model, anchorUnitId, sourceRanges }),
+  });
+}
+
+/** 删除保存产物（逐块删除）：成功 200 `{deleted:true, note}`；不存在 404；parseId 不一致 409。 */
+export function requestDeleteWordNote(id, page, noteId, parseId) {
+  const query = new URLSearchParams({ parseId });
+  return request(`/api/documents/${id}/pages/${page}/word-notes/${noteId}?${query.toString()}`, {
+    method: 'DELETE',
+  });
+}
+
 /* ---------------- 成果包导出/导入（Issue #10） ---------------- */
 
 /**

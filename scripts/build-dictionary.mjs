@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -348,20 +349,49 @@ export async function buildDictionary({ csvPath, outDir, sourceUrl, minEntries =
   fs.writeFileSync(path.join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 
   // 整体换入：旧目录改名让位 → 暂存目录就位 → 删除旧目录。
+  // Windows 上目录被其他句柄（杀毒/索引器/未完全退出的服务进程）短暂持有时
+  // rename/rm 可能抛 EPERM/EBUSY/EACCES，短暂重试即可恢复（与 server/fs-utils.js
+  // 同一既有模式）：换入失败时回滚旧目录，不让词典目录停在中间态。
+  const renameWithRetry = async (from, to) => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.renameSync(from, to);
+        return;
+      } catch (err) {
+        if (attempt < 4 && ['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
+          await delay(50 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+  };
   const previous = `${outDir}.old-${Date.now()}`;
   let replaced = false;
   if (fs.existsSync(outDir)) {
-    fs.renameSync(outDir, previous);
+    await renameWithRetry(outDir, previous);
     replaced = true;
   }
   try {
-    fs.renameSync(staging, outDir);
+    await renameWithRetry(staging, outDir);
   } catch (err) {
-    if (replaced) fs.renameSync(previous, outDir);
+    if (replaced) await renameWithRetry(previous, outDir);
     throw err;
   }
   if (replaced) {
-    fs.rmSync(previous, { recursive: true, force: true });
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.rmSync(previous, { recursive: true, force: true });
+        break;
+      } catch (err) {
+        if (attempt < 4 && ['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
+          await delay(50 * (attempt + 1));
+          continue;
+        }
+        // 旧目录残留不影响新词典可用性：重试后仍失败仅抛出（构建方失败语义不变）。
+        throw err;
+      }
+    }
   }
 
   return {

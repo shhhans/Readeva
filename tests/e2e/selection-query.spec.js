@@ -19,7 +19,7 @@ const TEST_KEY = 'test-selection-key';
 /**
  * Issue #55 浏览器完整操作验收（真实鼠标悬浮、单击、正反向跨单元/跨区域拖选）。
  *
- * 覆盖：绿色系悬浮/拖选预览/选中、词边界（撇号连字符保留、外围标点排除）、
+ * 覆盖：暖砂悬浮/拖选预览/选中（Issue #56 暖砂默认配色）、词边界（撇号连字符保留、外围标点排除）、
  * 手抖阈值、释放只触发一次整体翻译、真实来源单元与锚点、选文复制、浮层靠近
  * 选区且受视口约束、长结果滚动、浮层内保持选区与结果复制、空白/Esc 关闭清除、
  * 新选择替换、词典命中、词典未收录/故障两条 LLM 回退、失败重试、会话缓存
@@ -152,7 +152,7 @@ async function trackQueryEvents(page) {
   });
 }
 
-test('悬浮单词浅绿色预览，移开清除（绿色系深浅之一）', async ({ page }) => {
+test('悬浮单词暖砂预览，移开清除（Issue #56 暖砂默认配色：悬浮 #F7F0DF）', async ({ page }) => {
   await openReader(page);
   const rect = await wordRect(page, 'organizes');
   await page.mouse.move(rect.x, rect.y);
@@ -162,7 +162,7 @@ test('悬浮单词浅绿色预览，移开清除（绿色系深浅之一）', as
     );
     return getComputedStyle(el).backgroundColor;
   });
-  expect(hovered).toBe('rgb(220, 252, 231)'); // 浅绿（#dcfce7）
+  expect(hovered).toBe('rgb(247, 240, 223)'); // 暖砂（#F7F0DF，悬浮/来源关联底色）
   await page.hover('#reader-title');
   const cleared = await page.evaluate(() => {
     const el = [...document.querySelectorAll('#parse-content .q-word')].find(
@@ -461,7 +461,7 @@ test('进入浮层查看保持选区；结果文字可普通选择复制', async
   await page.mouse.up();
   const resultSelection = await page.evaluate(() => window.getSelection().toString());
   expect(resultSelection).toContain('【译】');
-  // 选区高亮仍在（绿色选中类不被结果选择破坏）。
+  // 选区高亮仍在（选中高亮类不被结果选择破坏）。
   await expect(page.locator('.q-word.q-selected')).toHaveCount(2);
 });
 
@@ -620,16 +620,11 @@ test('解析不可用查词：浮层 409 明确提示 + 重试恢复（主流程
 
   // 重新解析恢复解析成果（相同内容 → parseId 不变）。点击浮层外按钮会先关闭浮层
   //（预期的浮层交互）；解析恢复后重新选择即恢复正常查词（主流程不受阻断）。
-  // 恢复等待不能用 UI 的 succeeded 状态：服务端删除记录后 UI 条目仍是删除前遗留的
-  // 陈旧 succeeded（客户端在 reparse 202 返回后才翻转 running），在其上锁存会与异步
-  // 重解析赛跑（曾致 CI 查词在受理后 +30ms 打到 409）。先等受理翻转（running/queued），
-  // 再以服务端真值轮询到记录就绪（受理前状态只会是 idle，不会提前命中）。
+  // 恢复等待以服务端真值为准：记录删除期间 UI 条目仍显示删除前遗留的陈旧
+  // succeeded，不能作准（重解析完成前点击查词会再次 409，形成间歇性误报）；
+  // GET parse 在记录缺失时只返回 idle，不会提前命中 succeeded。轮询到 succeeded
+  // 后再核对 UI 状态条目同步翻转。
   await page.locator('.parse-entry-reparse').click();
-  await expect(
-    page.locator(
-      '#parse-state .parse-entry[data-page-status="running"], #parse-state .parse-entry[data-page-status="queued"]',
-    ),
-  ).toBeVisible({ timeout: 15000 });
   await expect
     .poll(
       async () => {
@@ -639,6 +634,9 @@ test('解析不可用查词：浮层 409 明确提示 + 重试恢复（主流程
       { timeout: 15000 },
     )
     .toBe('succeeded');
+  await expect(page.locator('#parse-state .parse-entry[data-page-status="succeeded"]')).toBeVisible({
+    timeout: 15000,
+  });
   await expect(page.locator('#query-popover')).toBeHidden();
   await clickWord(page, 'Hovering');
   await expect(page.locator('.qp-explanation')).toContainText('【释】');

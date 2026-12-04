@@ -19,3 +19,19 @@ export function truncatePreview(text) {
   const t = String(text ?? '');
   return t.length > 60 ? `${t.slice(0, 60)}…` : t;
 }
+
+/**
+ * 渲染按 “\n” 分行的纯文本行（无 HTML 注入）。查询浮层与保存产物块共用
+ *（CODING_STANDARDS §6：同一工具函数在 ≥2 个模块出现时提取到共享模块）。
+ */
+export function renderMultilineText(el, raw) {
+  const lines = String(raw ?? '')
+    .split('\n')
+    .filter((line) => line.trim());
+  el.replaceChildren();
+  lines.forEach((line, index) => {
+    if (index > 0) el.append(document.createElement('br'));
+    el.append(document.createTextNode(line));
+  });
+  return lines.length;
+}
