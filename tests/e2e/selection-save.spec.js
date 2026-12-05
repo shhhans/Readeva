@@ -405,6 +405,8 @@ test('原文或结果不同可并存：重开后同锚点新译文保存为第�
   minimax.setBehavior([{ text: '【译】alternate translation' }]);
   try {
     await page.keyboard.press('Escape');
+    // 将拖选目标滚入内容区中部后再计算坐标。
+    await scrollUnitToCenter(page, 't8');
     await dragWordTo(page, 'Region', 'frames');
     await expect(page.locator('#qp-result .translation-text')).toHaveText('【译】alternate translation');
     await saveFromPopover(page);
