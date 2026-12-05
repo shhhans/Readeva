@@ -27,9 +27,22 @@ jobs:
       - run: python -c "import docling_service, docling_service.runtime as rt; assert rt.load_service_config({}).device == 'auto'"
       - run: python -m unittest discover -s tests/python -p "test_*.py" -v
 
-  test:
+  # Issue #69：双平台全量四分片。Windows 与 Linux 各 4 个分片，
+  # 共 8 个独立 job，每平台各覆盖全量用例；API 与浏览器统一参与分片。
+  # 每个分片内仍维持 playwright.config.js 的 workers: 1、fullyParallel:false；
+  # 关闭 fail-fast：一个分片失败/取消不取消其他分片。
+  # 分片不使用原生 --shard（按文件名顺序切分，无法在不重命名文件的前提下按实测时长均衡），
+  # 改用 scripts/shard-tests.mjs 按实测每文件耗时确定性 LPT 分组（新增 spec 自动纳入，
+  # 集合核验见 docs/testing.md「CI 分片」）。
+  test-shard:
     needs: checks
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        shard: [1, 2, 3, 4]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,14 +50,42 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run check
-      - run: npx playwright install chromium
-      - run: npm test
-      - if: failure()
+      - name: Install Chromium (Linux，按 Playwright 官方 CI 指引安装系统依赖；不改项目依赖清单)
+        if: ${{ runner.os == 'Linux' }}
+        run: npx playwright install --with-deps chromium
+      - name: Install Chromium (Windows)
+        if: ${{ runner.os == 'Windows' }}
+        run: npx playwright install chromium
+      - name: Compute shard files (deterministic duration-balanced grouping)
+        run: node scripts/shard-tests.mjs --os ${{ matrix.os == 'windows-latest' && 'windows' || 'linux' }} --shard ${{ matrix.shard }} --total 4 --out .shard-files.txt
+        shell: bash
+      - name: Run shard tests
+        run: npm test -- $(cat .shard-files.txt)
+        shell: bash
+      - name: Upload Playwright artifacts
+        # 产物名含平台 + 分片编号，分片失败可独立定位
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-artifacts
+          name: playwright-artifacts-${{ matrix.os }}-shard-${{ matrix.shard }}
           path: |
             test-results/
             playwright-report/
           if-no-files-found: ignore
+
+  # 聚合门控：固定名 test（分支保护沿用 checks/test）。仅当 checks 与 8 个分片全部成功
+  # 才通过；任一失败/取消/跳过一律失败，不得使门控通过。
+  test:
+    needs: [checks, test-shard]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fail on any checks/shard failure, cancellation, or skip
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        run: |
+          echo "needs.*.result = ${{ toJson(needs.*.result) }}"
+          echo "::error::aggregate gate 'test' failed: checks and all 8 shards must succeed (no failure/cancelled/skipped)"
+          exit 1
+      - name: All shards passed
+        run: echo "checks + 8 shards (windows-latest 1-4, ubuntu-latest 1-4) all succeeded"

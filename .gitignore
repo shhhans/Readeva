@@ -6,3 +6,4 @@ playwright-report/
 *.log
 __pycache__/
 *.pyc
+.shard-files.txt

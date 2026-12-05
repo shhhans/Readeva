@@ -335,6 +335,12 @@ npm test
 - 失败时 `test-results/`、`playwright-report/` 保留 trace 与报告。
 - **Windows 老工作树（`core.autocrlf=true`）行尾排障**：本仓库由 `.gitattributes`（`* text=auto eol=lf`）与 Biome `formatter.lineEnding: "lf"` 统一约束 LF 行尾。老工作树拉取后，未被本次拉取触碰的文件可能仍在工作树中残留 CRLF，表现为 `git status` 完全干净但 `npm run check` 报格式化/行尾错误（`git add --renormalize .`、`git checkout -- .`、`git restore --worktree .` 均不会刷新这些残留 CRLF 文件）。处理方式（二选一）：① 确认 `git status` 无未提交改动后执行 `git rm --cached -r . && git reset --hard` 按 `.gitattributes` 重新检出 LF；② 或执行 `npm run format` 将 Biome 覆盖文件改写为 LF。
 
+### CI 分片（Issue #69）
+
+GitHub Actions 中 `checks` 成功后，`windows-latest` 与 `ubuntu-latest` 各以 4 个分片运行同一全量集合（共 8 个 job，`fail-fast: false`）；分片内沿用本文件的 `workers: 1`、`fullyParallel: false` 与 CI 重试策略，用例逻辑、覆盖与本地默认（全量串行）不变。固定名 `test` 为聚合门控：仅当 `checks` 与 8 个分片全部成功才通过，任一失败/取消/跳过一律失败；分支保护沿用 `checks`、`test`。分片失败时按平台与分片编号上传 `playwright-artifacts-<平台>-shard-<编号>`（`test-results/`、`playwright-report/`）。
+
+分片分组不使用 Playwright 原生 `--shard`（按文件名顺序切分，无法在不重命名测试文件的前提下按实测时长均衡），改用确定性分组脚本 `scripts/shard-tests.mjs`：以 Playwright 自身发现（`playwright test --list --reporter=json`）为枚举真值，与 testDir/testMatch 的任何配置（含全部默认扩展名 js/cjs/mjs/jsx/cjsx/mjsx/ts/cts/mts/tsx）天然一致，**新增 spec 自动纳入，无遗漏无重复**（无用例的空测试文件天然不进分片——Playwright 对其亦无可运行内容），依据 `scripts/shard-durations.json` 的实测每文件耗时（来源记在清单 `source` 字段）做 LPT（最长优先放入最轻分片）确定性分组；清单未收录的新文件自动套用 `default` 权重，清单过期条目忽略并告警；Windows/Linux 各自独立均衡。改动分片数、清单或增删用例后，需重新核验：① `node scripts/shard-tests.mjs --os windows --total 4 --verify`（linux 同理，断言并集=发现全集且无重复）；② `npx playwright test --list` 全量与逐分片文件清单的逐用例身份并集核验（并集=全量、无重复）；③ 更新清单时从 CI 日志按时间戳差分提取每文件耗时（含 hooks/间隙/重试）并回填 `source`。
+
 ## 固定数据
 
 - `tests/fixtures/sample-a.pdf`（8 页）、`tests/fixtures/sample-b.pdf`（4 页）由 `scripts/make-fixtures.mjs`（pdf-lib）生成：带真实文字层、含标题/段落/表格/矢量图形页，创建日期固定。`npm run fixtures` 可再生成。
