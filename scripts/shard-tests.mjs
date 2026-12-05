@@ -1,22 +1,27 @@
 // 分片负载均衡：确定性按文件时长分组（Issue #69 性能优化）。
 //
 // 原生 `--shard` 按文件名顺序切分、无法在不重命名文件的前提下按实测时长均衡；
-// 本脚本按 Playwright 默认发现机制枚举测试文件（新增 spec 自动纳入，无遗漏无重复），
-// 依据 scripts/shard-durations.json 的实测权重做 LPT（最长处理时间优先放入最轻分片）分组，
-// Windows/Linux 各自独立均衡。输出分片的文件清单供 `npm test -- $(cat <file>)` 使用。
+// 本脚本以 Playwright 自身发现（`playwright test --list --reporter=json`）为枚举真值
+// ——与 testDir/testMatch 的任何配置（含全部默认扩展名 js/cjs/mjs/jsx/cjsx/mjsx/ts/cts/mts/tsx）
+// 天然一致，新增 spec 自动纳入，无遗漏无重复（无用例的空测试文件天然不进分片，
+// Playwright 对其也无内容可运行）——再依据 scripts/shard-durations.json 的实测权重做
+// LPT（最长处理时间优先放入最轻分片）分组，Windows/Linux 各自独立均衡。
+// 输出分片的文件清单供 `npm test -- $(cat <file>)` 使用。
 //
 // 用法：
 //   node scripts/shard-tests.mjs --os <windows|linux> --shard <1..N> --total <N> [--out <file>]
 //   node scripts/shard-tests.mjs --os <windows|linux> --total <N> --verify [--json]
-//   可选：--root <dir>（默认读 playwright.config.js 的 testDir）、--manifest <file>（默认 scripts/shard-durations.json）
+//   可选：--config <file>（默认 playwright.config.js）、--manifest <file>（默认 scripts/shard-durations.json）
 //
-// 核验：`--verify` 断言并集 == 枚举全集且无重复；建议在改动分片数/清单后运行
+// 核验：`--verify` 断言并集 == 发现全集且无重复；建议在改动分片数/清单后运行
 // `npx playwright test --list` 全量与逐分片并集核验（见 docs/testing.md「CI 分片」）。
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
+const PLAYWRIGHT_CLI = path.join(REPO_ROOT, 'node_modules', '@playwright', 'test', 'cli.js');
 
 function fail(message) {
   console.error(`[shard-tests] ${message}`);
@@ -53,30 +58,51 @@ function parseArgs(argv) {
 
 const toPosix = (p) => p.split(path.sep).join('/');
 
-/** 读取 playwright.config.js 的 testDir，保证与 Playwright 实际发现范围一致；--root 覆盖仅用于沙箱演练。 */
-async function resolveTestDir(args) {
-  if (args.root) return path.resolve(REPO_ROOT, args.root);
-  const config = (await import(pathToFileUrl(path.join(REPO_ROOT, 'playwright.config.js')))).default;
-  if (config.testMatch) {
-    fail('playwright.config.js 设置了自定义 testMatch；scripts/shard-tests.mjs 的枚举规则需同步更新');
-  }
-  return path.resolve(REPO_ROOT, config.testDir ?? 'tests/e2e');
-}
-
 const pathToFileUrl = (p) => 'file:///' + toPosix(p).replace(/^\/+/, '');
 
-/** 枚举测试文件（Playwright 默认 testMatch 对 JS 的形态：spec/test 后缀的 [cm]js）。 */
-function enumerateSpecFiles(root) {
-  const found = [];
-  (function walk(dir) {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (/\.(spec|test)\.[cm]?js$/.test(entry.name))
-        found.push(toPosix(path.relative(REPO_ROOT, full)));
-    }
-  })(root);
-  return found.sort();
+/** 读配置的 testDir（相对配置文件目录解析），用于把 --list 报告的相对路径归一化。 */
+async function resolveTestDirBase(configPath) {
+  const config = (await import(pathToFileUrl(configPath))).default;
+  return path.resolve(path.dirname(configPath), config.testDir ?? 'tests/e2e');
+}
+
+/** 以 Playwright 自身发现（--list）为真值枚举测试文件：与 testDir/testMatch 的任何配置天然一致。 */
+async function discoverTestFiles(configPath) {
+  const testDirBase = await resolveTestDirBase(configPath);
+  if (!fs.existsSync(PLAYWRIGHT_CLI)) fail(`未找到 Playwright CLI: ${PLAYWRIGHT_CLI}（先 npm ci）`);
+  let stdout;
+  try {
+    stdout = execFileSync(
+      process.execPath,
+      [PLAYWRIGHT_CLI, 'test', '--list', '--reporter=json', `--config=${configPath}`],
+      { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    );
+  } catch (error) {
+    fail(
+      `Playwright --list 失败（配置或用例文件错误？）\n${String(error.stdout ?? '').slice(-1500)}${String(error.stderr ?? '').slice(-400)}`,
+    );
+  }
+  let report;
+  try {
+    report = JSON.parse(stdout);
+  } catch {
+    fail('Playwright --list --reporter=json 输出无法解析为 JSON');
+  }
+  if (report.errors?.length) {
+    fail(
+      `Playwright --list 报告 ${report.errors.length} 个错误:\n${report.errors
+        .map((e) => String(e.message ?? '').split('\n')[0])
+        .join('\n')}`,
+    );
+  }
+  const files = new Set();
+  (function walk(suite) {
+    if (!suite) return;
+    if (suite.file) files.add(toPosix(path.relative(REPO_ROOT, path.resolve(testDirBase, suite.file))));
+    for (const child of suite.suites ?? []) walk(child);
+  })(Array.isArray(report.suites) ? { suites: report.suites } : {});
+  if (files.size === 0) fail('Playwright --list 未发现任何测试文件');
+  return [...files].sort();
 }
 
 function loadWeights(manifestPath, os) {
@@ -104,10 +130,11 @@ function buildGroups(files, weightOf, total) {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const testDir = await resolveTestDir(args);
-if (!fs.existsSync(testDir)) fail(`testDir 不存在: ${testDir}`);
-const files = enumerateSpecFiles(testDir);
-if (files.length === 0) fail(`在 ${testDir} 未枚举到任何 spec 文件`);
+const configPath = args.config
+  ? path.resolve(REPO_ROOT, args.config)
+  : path.join(REPO_ROOT, 'playwright.config.js');
+if (!fs.existsSync(configPath)) fail(`配置文件不存在: ${configPath}`);
+const files = await discoverTestFiles(configPath);
 const manifestPath = args.manifest
   ? path.resolve(REPO_ROOT, args.manifest)
   : path.join(REPO_ROOT, 'scripts/shard-durations.json');
