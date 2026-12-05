@@ -27,10 +27,13 @@ jobs:
       - run: python -c "import docling_service, docling_service.runtime as rt; assert rt.load_service_config({}).device == 'auto'"
       - run: python -m unittest discover -s tests/python -p "test_*.py" -v
 
-  # Issue #69：双平台全量四分片。Windows 与 Linux 各 4 个 Playwright 原生分片（--shard=i/4），
+  # Issue #69：双平台全量四分片。Windows 与 Linux 各 4 个分片，
   # 共 8 个独立 job，每平台各覆盖全量用例；API 与浏览器统一参与分片。
   # 每个分片内仍维持 playwright.config.js 的 workers: 1、fullyParallel:false；
   # 关闭 fail-fast：一个分片失败/取消不取消其他分片。
+  # 分片不使用原生 --shard（按文件名顺序切分，无法在不重命名文件的前提下按实测时长均衡），
+  # 改用 scripts/shard-tests.mjs 按实测每文件耗时确定性 LPT 分组（新增 spec 自动纳入，
+  # 集合核验见 docs/testing.md「CI 分片」）。
   test-shard:
     needs: checks
     strategy:
@@ -53,7 +56,12 @@ jobs:
       - name: Install Chromium (Windows)
         if: ${{ runner.os == 'Windows' }}
         run: npx playwright install chromium
-      - run: npm test -- --shard=${{ matrix.shard }}/4
+      - name: Compute shard files (deterministic duration-balanced grouping)
+        run: node scripts/shard-tests.mjs --os ${{ matrix.os == 'windows-latest' && 'windows' || 'linux' }} --shard ${{ matrix.shard }} --total 4 --out .shard-files.txt
+        shell: bash
+      - name: Run shard tests
+        run: npm test -- $(cat .shard-files.txt)
+        shell: bash
       - name: Upload Playwright artifacts
         # 产物名含平台 + 分片编号，分片失败可独立定位
         if: failure()

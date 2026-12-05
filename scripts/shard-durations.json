@@ -1,0 +1,33 @@
+{
+  "source": "GitHub Actions run 47487920813 @ 8ba3979（全绿）；按 CI 日志时间戳差分归因每文件真实消耗（含 hooks/间隙/重试），与各分片测试步时长核对一致（Windows 276.8+4.2/219.8+4.2/160.8+3.2/74.5+3.5 ≈ 281/224/164/78s；Linux 259.1+1.9/137+2/159.2+1.8/61.7+1.3 ≈ 261/139/161/63s）",
+  "updatedAt": "2026-12-05",
+  "default": { "windows": 20, "linux": 18 },
+  "files": {
+    "tests/e2e/batch-api.spec.js": { "windows": 72, "linux": 71 },
+    "tests/e2e/batch-browser.spec.js": { "windows": 71, "linux": 67 },
+    "tests/e2e/bundle-api.spec.js": { "windows": 20, "linux": 16 },
+    "tests/e2e/bundle-browser.spec.js": { "windows": 36, "linux": 34 },
+    "tests/e2e/client-session-browser.spec.js": { "windows": 19, "linux": 18 },
+    "tests/e2e/client-session.spec.js": { "windows": 39, "linux": 35 },
+    "tests/e2e/delete-api.spec.js": { "windows": 12, "linux": 11 },
+    "tests/e2e/delete-browser.spec.js": { "windows": 1, "linux": 1 },
+    "tests/e2e/dictionary.spec.js": { "windows": 7, "linux": 5 },
+    "tests/e2e/library.spec.js": { "windows": 8, "linux": 5 },
+    "tests/e2e/linkage.spec.js": { "windows": 11, "linux": 10 },
+    "tests/e2e/parse-api.spec.js": { "windows": 14, "linux": 11 },
+    "tests/e2e/parse-inline-status.spec.js": { "windows": 95, "linux": 32 },
+    "tests/e2e/parse-panel.spec.js": { "windows": 12, "linux": 11 },
+    "tests/e2e/parse-scheduler.spec.js": { "windows": 56, "linux": 49 },
+    "tests/e2e/parse-unconfigured.spec.js": { "windows": 1, "linux": 1 },
+    "tests/e2e/region-tree.spec.js": { "windows": 22, "linux": 18 },
+    "tests/e2e/reparse-api.spec.js": { "windows": 33, "linux": 33 },
+    "tests/e2e/reparse-browser.spec.js": { "windows": 24, "linux": 23 },
+    "tests/e2e/selection-query-api.spec.js": { "windows": 11, "linux": 11 },
+    "tests/e2e/selection-query.spec.js": { "windows": 49, "linux": 47 },
+    "tests/e2e/selection-save.spec.js": { "windows": 43, "linux": 45 },
+    "tests/e2e/translation-api.spec.js": { "windows": 19, "linux": 15 },
+    "tests/e2e/translation-browser.spec.js": { "windows": 14, "linux": 11 },
+    "tests/e2e/word-notes-api.spec.js": { "windows": 14, "linux": 11 },
+    "tests/e2e/word-notes.spec.js": { "windows": 27, "linux": 25 }
+  }
+}

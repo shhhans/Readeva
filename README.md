@@ -197,4 +197,4 @@ npm run fixtures
 
 ## CI
 
-`.github/workflows/ci.yml` 先在 `ubuntu-latest` 执行快速静态与单测检查（`npm run check` + Python `ruff` / `py_compile` / `unittest`），成功后在 `windows-latest` 与 `ubuntu-latest` 上各以 4 个 Playwright 原生分片（`npm test -- --shard=i/4`）并行跑全量用例，共 8 个 job（`fail-fast` 关闭；分片内仍 `workers: 1` 串行、`fullyParallel: false`，与本地一致）。固定名 `test` 为聚合门控：仅当 `checks` 与 8 个分片全部成功才通过（任一失败/取消/跳过即失败），分支保护沿用 `checks`、`test`。分片失败时按平台与分片编号上传 `playwright-artifacts-<平台>-shard-<编号>`（含 `test-results/`、`playwright-report/`）。本地 `npm test` 不受影响，仍为全量串行。
+`.github/workflows/ci.yml` 先在 `ubuntu-latest` 执行快速静态与单测检查（`npm run check` + Python `ruff` / `py_compile` / `unittest`），成功后在 `windows-latest` 与 `ubuntu-latest` 上各以 4 个确定性时长均衡分片（`scripts/shard-tests.mjs` 按实测每文件耗时 LPT 分组，新增 spec 自动纳入）并行跑全量用例，共 8 个 job（`fail-fast` 关闭；分片内仍 `workers: 1` 串行、`fullyParallel: false`，与本地一致）。固定名 `test` 为聚合门控：仅当 `checks` 与 8 个分片全部成功才通过（任一失败/取消/跳过即失败），分支保护沿用 `checks`、`test`。分片失败时按平台与分片编号上传 `playwright-artifacts-<平台>-shard-<编号>`（含 `test-results/`、`playwright-report/`）。本地 `npm test` 不受影响，仍为全量串行。
