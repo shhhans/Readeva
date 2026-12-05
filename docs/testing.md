@@ -335,6 +335,10 @@ npm test
 - 失败时 `test-results/`、`playwright-report/` 保留 trace 与报告。
 - **Windows 老工作树（`core.autocrlf=true`）行尾排障**：本仓库由 `.gitattributes`（`* text=auto eol=lf`）与 Biome `formatter.lineEnding: "lf"` 统一约束 LF 行尾。老工作树拉取后，未被本次拉取触碰的文件可能仍在工作树中残留 CRLF，表现为 `git status` 完全干净但 `npm run check` 报格式化/行尾错误（`git add --renormalize .`、`git checkout -- .`、`git restore --worktree .` 均不会刷新这些残留 CRLF 文件）。处理方式（二选一）：① 确认 `git status` 无未提交改动后执行 `git rm --cached -r . && git reset --hard` 按 `.gitattributes` 重新检出 LF；② 或执行 `npm run format` 将 Biome 覆盖文件改写为 LF。
 
+### CI 分片（Issue #69）
+
+GitHub Actions 中 `checks` 成功后，`windows-latest` 与 `ubuntu-latest` 各以 4 个 Playwright 原生分片运行同一全量集合（`npm test -- --shard=i/4`，共 8 个 job，`fail-fast: false`）；分片内沿用本文件的 `workers: 1`、`fullyParallel: false` 与 CI 重试策略，用例逻辑、覆盖与本地默认（全量串行）不变。固定名 `test` 为聚合门控：仅当 `checks` 与 8 个分片全部成功才通过，任一失败/取消/跳过一律失败；分支保护沿用 `checks`、`test`。分片失败时按平台与分片编号上传 `playwright-artifacts-<平台>-shard-<编号>`（`test-results/`、`playwright-report/`）。改动分片数或用例后，用 `npx playwright test --list` 与 `npx playwright test --list --shard=i/4` 重新核验各分片并集等于全量且两两不重叠。
+
 ## 固定数据
 
 - `tests/fixtures/sample-a.pdf`（8 页）、`tests/fixtures/sample-b.pdf`（4 页）由 `scripts/make-fixtures.mjs`（pdf-lib）生成：带真实文字层、含标题/段落/表格/矢量图形页，创建日期固定。`npm run fixtures` 可再生成。
