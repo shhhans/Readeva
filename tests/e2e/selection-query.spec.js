@@ -315,7 +315,8 @@ test('阈值内靠词缘手抖（释放落在相邻词内）：仍按单击只�
   expect(detail.dragged).toBe(false);
   expect(detail.word).toBe('handles');
   // 只查起点词：LLM 收到的是单词解释请求，而不是相邻两词的翻译。
-  expect(minimax.chatCalls()).toBe(callsBefore + 1);
+  // 查词请求异步到达 mock，轮询等待精确 +1（无调用则超时失败，严格性不变）。
+  await expect.poll(() => minimax.chatCalls()).toBe(callsBefore + 1);
   expect(minimax.requests.at(-1).text).toContain('Word: handles');
 });
 
@@ -669,6 +670,9 @@ test('既有能力回归：临时查询零持久产物，区域/块译文契约�
   await page.locator('.parse-region[data-region-id="r1"] [data-translate-region-button]').click();
   const regionCard = page.locator('.block-translation[data-source-kind="region"]');
   await expect(regionCard).toBeVisible({ timeout: 15000 });
+  // 卡片壳层可见后正文仍会分步渲染（实测 ~90ms 内长高并推移下方内容）；
+  // 等正文到位再取拖选坐标，避免布局沉降期测量出失效坐标。
+  await expect(regionCard).toContainText('【译】');
 
   // 结果块与操作控件文字不混入拖选：跨区域拖选组合文本只含解析原文
   //（选择止于 “Region” 词尾，不带其后文字，也不含区域卡片/按钮文字）。
