@@ -19,7 +19,7 @@ Readeva 服务的完整配置参考。快速上手步骤见 [README「快速开�
 | 动态 pacing 系数 | `--parse-sweep-pacing-factor 0.5` | `READEVA_PARSE_SWEEP_PACING_FACTOR` | `0.5`（间隔 = 最近 3 页平均转换耗时 × 系数，钳制 [0,5000]ms；**系数 0 = 关闭 pacing（不节流档）**；负数/非法值回落默认 0.5。pacing 状态按文档分桶：A 的间隔不挡 B；当前页豁免 pacing，不被背景间隔拖住） |
 | 客户端会话宽限期 | `--client-grace-ms 300000` | `READEVA_CLIENT_GRACE_MS` | `300000`（5 分钟；毫秒；超过该时长无客户端活动即视为退出：完成已开始页、清除未开始队列。默认取 5 分钟是为**浏览器隐藏标签节流**留余量——隐藏标签页的页面内定时器被节流到约 1 次/分钟，阅读视图内 8s 慢刷新心跳被稀释后仍不会误判到期；需更短宽限期（如测试）可配置小值，但**必须大于客户端心跳间隔**；非法值/0 回落默认） |
 | ECDICT 词典目录 | `--ecdict-dir D:\dict\ecdict` | `READEVA_ECDICT_DIR` | `<数据目录>\dict\ecdict`（目录内需有构建产物，见下文「词典数据准备」；未准备时查词回退 LLM 或明确提示，阅读不受影响） |
-| MiniMax 翻译密钥 | （无命令行参数） | `MINIMAX_API_KEY` | （未设置时翻译不可用：接口 503 + 界面明确提示，阅读与查词不受影响；**指定环境变量，仅服务端读取，客户端不接触，接口不含密钥字段**） |
+| MiniMax 翻译密钥 | （无命令行参数） | `MINIMAX_API_KEY` | （未设置时翻译与查词的 LLM 回退不可用：接口 503 + 界面明确提示，阅读与已准备词典的离线查词不受影响；**指定环境变量，仅服务端读取，客户端不接触，接口不含密钥字段**） |
 | MiniMax 接口地址 | `--minimax-url` | `READEVA_MINIMAX_BASE_URL` | `https://api.minimax.cn/v1`（**中国站/国内站官方文档的 OpenAI 兼容地址**；模型固定 `MiniMax-M3.1-Flash`。国际站为 `api.minimax.io`——密钥与模型订阅按站区分，**默认值必须是中国站**；此变量主要供测试指向 mock） |
 | MiniMax 翻译超时 | `--minimax-timeout-ms 120000` | `READEVA_MINIMAX_TIMEOUT_MS` | `120000`（毫秒；M3.1-Flash 为思考型模型，长译文留足余量） |
 
@@ -62,7 +62,7 @@ node scripts\build-dictionary.mjs --csv data\dict\src\ecdict.csv
 #    也可用 --ecdict-dir 指向其他目录）
 ```
 
-构建产物（`ecdict.words.bin` 内存索引、`ecdict.entries.jsonl` 词条文件、`manifest.json` 来源/许可/统计）：查询时只读本地文件、**不访问网络**。manifest 内保留 ECDICT 的 MIT 许可声明与数据来源说明，查询接口随结果一并回传 `license`/`dataSources`，结果卡片页脚展示真实归因（manifest 缺少归因信息时降级为静态文案「释义来自本地 ECDICT 词典（MIT License）· 离线查询」）。未构建时查词给出明确提示（界面按 README 引导准备数据），阅读功能不受影响。
+构建产物（`ecdict.words.bin` 内存索引、`ecdict.entries.jsonl` 词条文件、`manifest.json` 来源/许可/统计）：查询时只读本地文件、**不访问网络**。manifest 内保留 ECDICT 的 MIT 许可声明与数据来源说明，查询接口随结果一并回传 `license`/`dataSources`，结果卡片页脚展示真实归因（manifest 缺少归因信息时降级为静态文案「释义来自本地 ECDICT 词典（MIT License）· 离线查询」）。未构建时查词接口返回明确错误提示，阅读功能不受影响。
 
 **产物体积与可删除重建**：构建产物约占 100–200MB 磁盘（词条文件 + 内存索引，来自约 63MB 的源 CSV 去重排序展开）；运行时索引常驻内存约 15MB。产物可随时删除重建：删除 `data/dict/ecdict/`（或整个 `data/dict/`）后，再跑一遍上面第 2 步的同一条构建命令即可恢复，不影响书库与解析数据。
 

@@ -22,7 +22,7 @@ PDF 原页与解析内容并排、双向定位。
 
 ![随读随查：单击单词 kindness 后弹出查询浮层，展示词典释义、音标与考试标签](docs/assets/lookup-and-translate.png)
 
-单击解析原文中的任意整词即可查词：内置 ECDICT 离线英汉词典，提供中英释义、音标、考试标签与词频，断网也能用。拖选一段文字即可翻译成中文，翻译由 LLM（MiniMax）结合上下文完成；词典未收录的词会自动回退为 LLM 解释，并明确标注来源。
+单击解析原文中的任意整词即可查词：ECDICT 离线英汉词典提供中英释义、音标、考试标签与词频（词典数据需按下方快速开始单独准备，就绪后断网也能用）。拖选一段文字即可翻译成中文，翻译由 LLM（MiniMax）完成；词典未收录或未准备时，查词自动回退为 LLM 解释并标注来源（需要 MiniMax API Key）。
 
 ### 留下收获，与原文一起保存
 
@@ -41,14 +41,14 @@ PDF 原页与解析内容并排、双向定位。
 - Windows 10/11（首版在 Windows 上运行与测试）
 - Node.js ≥ 20 与 npm（Node v24 验证通过）
 - Python 3.10（Docling 解析服务需要，建议用 Mamba/Conda 管理环境）
-- MiniMax API Key（翻译需要；阅读与查词不需要）
+- MiniMax API Key（翻译需要；词典未收录或未准备时的查词回退也需要）
 
 ### 获取源码并安装依赖
 
 ```powershell
 git clone https://github.com/shhhans/Readeva.git
 cd Readeva
-npm install
+npm ci --prefer-offline
 ```
 
 ### 准备 Python 环境（Docling 解析服务）
@@ -78,7 +78,7 @@ mamba run -n readeva pip install docling docling-core fastapi python-multipart u
 
 浏览器打开 <http://127.0.0.1:8787>，点击「导入 PDF」选择有文字层的 PDF（可多选），点「打开」进入阅读视图：原页立即渲染，当前页优先解析，右侧随之出现结构化内容；其余页在后台按阅读顺序补全。关掉文档再打开，阅读位置与已完成页的解析成果都会自动恢复。
 
-### 准备 ECDICT 离线词典（可选，查词需要）
+### 准备 ECDICT 离线词典（可选，离线查词需要）
 
 查词功能使用 [ECDICT](https://github.com/skywind3000/ECDICT) 离线英汉词典（MIT License）。词典数据约 63MB，下载与构建是一次性步骤：
 
@@ -92,7 +92,7 @@ node scripts\build-dictionary.mjs --csv data\dict\src\ecdict.csv
 # 3) 重启 Readeva 服务后即可离线查词
 ```
 
-构建产物放在 `data/dict/ecdict/`（约 100–200MB），查词时只读本地文件；可随时删除后重新执行第 2 步重建。未准备词典时，查词会自动回退为 LLM 解释并明确提示，阅读不受影响。
+构建产物放在 `data/dict/ecdict/`（约 100–200MB），查词时只读本地文件；可随时删除后重新执行第 2 步重建。未准备词典时，查词自动回退为 LLM 解释（需要 MiniMax API Key）；未配置密钥时查词会明确报错。阅读不受影响。
 
 ### 配置 MiniMax API Key（可选，翻译需要）
 
@@ -104,7 +104,7 @@ node scripts\build-dictionary.mjs --csv data\dict\src\ecdict.csv
    $env:MINIMAX_API_KEY = "<你的密钥>"
    ```
 
-3. 启动（或重启）Readeva 服务后翻译可用，模型固定为 MiniMax-M3.1-Flash。未配置密钥时，翻译入口会明确提示，阅读与查词不受影响。
+3. 启动（或重启）Readeva 服务后翻译可用，模型固定为 MiniMax-M3.1-Flash。未配置密钥时，翻译与查词的 LLM 回退会明确提示，阅读与已准备词典的离线查词不受影响。
 
 监听端口、数据目录、解析并发等更详细的配置见 [docs/configuration.md](docs/configuration.md)。
 
