@@ -1,6 +1,6 @@
 {
-  "source": "GitHub Actions run 47487920813 @ 8ba3979（全绿）；按 CI 日志时间戳差分归因每文件真实消耗（含 hooks/间隙/重试），与各分片测试步时长核对一致（Windows 276.8+4.2/219.8+4.2/160.8+3.2/74.5+3.5 ≈ 281/224/164/78s；Linux 259.1+1.9/137+2/159.2+1.8/61.7+1.3 ≈ 261/139/161/63s）",
-  "updatedAt": "2026-12-05",
+  "source": "GitHub Actions run 47487920813 @ 8ba3979（全绿）；Issue #70 增量回填自 run 47606048326 @ f14ab58（全绿，PR #74）：reader-harness 新增与 word-notes 迁移后按同口径 [前一文件末测 → 本文件末测时间戳差分，含 hooks/间隙/重试] 归因（该 run 无重试；末位文件启动段计入自身，span 到 stepEnd 的尾部不入文件）；其余文件沿用 47487920813 实测值。测试步时长核对：Windows 分片 121/185/218/191s（job 计 167/228/275/239s）、Linux 162/162/172/146s（job 计 202/192/199/210s）。单位秒（整数，四舍五入）",
+  "updatedAt": "2026-12-06",
   "default": { "windows": 20, "linux": 18 },
   "files": {
     "tests/e2e/batch-api.spec.js": { "windows": 72, "linux": 71 },
@@ -19,6 +19,7 @@
     "tests/e2e/parse-panel.spec.js": { "windows": 12, "linux": 11 },
     "tests/e2e/parse-scheduler.spec.js": { "windows": 56, "linux": 49 },
     "tests/e2e/parse-unconfigured.spec.js": { "windows": 1, "linux": 1 },
+    "tests/e2e/reader-harness.spec.js": { "windows": 36, "linux": 30 },
     "tests/e2e/region-tree.spec.js": { "windows": 22, "linux": 18 },
     "tests/e2e/reparse-api.spec.js": { "windows": 33, "linux": 33 },
     "tests/e2e/reparse-browser.spec.js": { "windows": 24, "linux": 23 },
@@ -28,6 +29,6 @@
     "tests/e2e/translation-api.spec.js": { "windows": 19, "linux": 15 },
     "tests/e2e/translation-browser.spec.js": { "windows": 14, "linux": 11 },
     "tests/e2e/word-notes-api.spec.js": { "windows": 14, "linux": 11 },
-    "tests/e2e/word-notes.spec.js": { "windows": 27, "linux": 25 }
+    "tests/e2e/word-notes.spec.js": { "windows": 23, "linux": 21 }
   }
 }
