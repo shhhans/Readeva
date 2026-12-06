@@ -86,7 +86,7 @@ const config = {
   // 进度轮询/状态轮询等）即视为客户端退出——完成已开始页、清除未开始队列。
   // 默认 300000（5 分钟）：浏览器隐藏标签页会节流页面内定时器（约 1 次/分钟），
   // 阅读视图内 8s 慢刷新心跳被稀释后仍需留足余量，避免正常阅读被误判退出；
-  // 默认值必须大于客户端心跳间隔（README 注明取舍）。
+  // 默认值必须大于客户端心跳间隔（docs/configuration.md 注明取舍）。
   clientGraceMs: Number(
     parseArg(process.argv, '--client-grace-ms') ?? process.env.READEVA_CLIENT_GRACE_MS ?? 300000,
   ),

@@ -98,7 +98,7 @@ await harness.close();    // afterAll；幂等；部分启动失败后调用只�
 
 | # | 验收标准 | 用例与关键断言 |
 | --- | --- | --- |
-| 1 | Windows 启动浏览器应用与独立服务，可重复启动并有说明 | 测试每次运行以 `node server/index.js` 启动服务并等待 `listening on` 输出；启动/配置说明见 README；`npm test` 即可重复验证 |
+| 1 | Windows 启动浏览器应用与独立服务，可重复启动并有说明 | 测试每次运行以 `node server/index.js` 启动服务并等待 `listening on` 输出；启动/配置说明见 README「快速开始」与 [configuration.md](configuration.md)；`npm test` 即可重复验证 |
 | 2 | 导入多份有文字层 PDF，保存副本，内容摘要身份，同内容不重复 | 「导入多份 PDF 后书库列出」+「相同内容不同文件名不会产生重复身份」：导入后列表 2 行；改名重导后仍 2 行且提示「已存在」；身份列为 SHA-256 前缀 |
 | 3 | 书库可列出及再次打开，原页保留原始排版 | 「书库可再次打开文档，原页按原始排版渲染」：书库行点「打开」；PDF.js canvas 渲染完成且像素断言存在大量文字像素（非空白），页数与 PDF 内容一致（8 页） |
 | 4 | 翻页、页码跳转、缩放；自动保存并恢复上次阅读页 | 「支持翻页、页码跳转和缩放」（下一页 ×2、跳页到 5、放大 120%/还原 100%）+「阅读位置变化后自动持久保存」（轮询服务端进度直至 `6:1.2`）+「重启服务后新浏览器会话恢复」（杀掉服务进程、同数据目录重启、全新浏览器上下文打开恢复第 6 页与 120%） |
@@ -191,7 +191,7 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 2 | 查询结果展示词典提供的释义等可用信息，无词条时明确反馈 | 命中卡片展示释义等全部字段（服务级断言完整字段：phonetic/translation/definition/pos/collins/oxford/tag/bnc/frq/exchange）；「未收录词条」：查询不存在的词 → 卡片明确反馈「词典未收录「document」」；服务级 404 `{error:"entry not found"}`；非法参数（缺 word/仅空白/超长）400 |
 | 3 | 词典数据准备后断网仍可查询，保留所需许可声明 | 「解析服务不可用仍可查词」：关闭 Docling mock 后查词仍命中（查询为服务端纯本地文件操作，不访问网络；构建产物不含网络资源 audio/detail）；许可声明保留在构建产物 manifest（MIT 许可全文 + 数据来源）与结果卡片脚注（ECDICT · MIT License），并由构建脚本用例断言 |
 | 4 | 首版不维护查词历史 | 查词后断言浏览器 localStorage 无任何词典/历史键；服务端无查词存储（无历史文件，仅只读查询） |
-| 5 | 浏览器流程验证选词、离线命中及无词条情况；依赖和数据下载由 Hans 执行，提供命令 | 选词、命中、未收录、词典未准备均为真实浏览器操作；数据准备命令在 README「词典数据准备」与构建脚本用例中固化。**Issue #55 起交互改为整词选择 + 查询浮层**（见 Issue #55 节）：单击整词打开浮层、关闭按钮/Escape 关闭清除；未收录/词典未准备改为自动回退 LLM 并标注来源（浏览器用例配 mock MiniMax） |
+| 5 | 浏览器流程验证选词、离线命中及无词条情况；依赖和数据下载由 Hans 执行，提供命令 | 选词、命中、未收录、词典未准备均为真实浏览器操作；数据准备命令在 [configuration.md「词典数据准备」](configuration.md#词典数据准备ecdict离线查词) 与构建脚本用例中固化。**Issue #55 起交互改为整词选择 + 查询浮层**（见 Issue #55 节）：单击整词打开浮层、关闭按钮/Escape 关闭清除；未收录/词典未准备改为自动回退 LLM 并标注来源（浏览器用例配 mock MiniMax） |
 
 补充用例：「构建脚本」（固定 CSV → 键去重/字节序排序/许可声明落盘/索引与词条文件一一对应；缺文件报错）；「词典数据未准备」服务级 503（显式空目录，不依赖真实数据是否已构建）；「离线查询」用独立服务+关闭 mock 证明不依赖解析服务。`GET /api/dictionary/lookup` 端点保留（服务级用例继续覆盖归一化/归因/未收录语义）；`web/dictionary.js` 组件由 `web/word-selection.js` + `web/selection-query.js` 取代。
 
@@ -412,4 +412,4 @@ GitHub Actions 中 `checks` 成功后，`windows-latest` 与 `ubuntu-latest` 各
 - `tests/fixtures/sample-a.pdf`（8 页）、`tests/fixtures/sample-b.pdf`（4 页）由 `scripts/make-fixtures.mjs`（pdf-lib）生成：带真实文字层、含标题/段落/表格/矢量图形页，创建日期固定。`npm run fixtures` 可再生成。
 - `tests/fixtures/docling/default-page.json`、`tests/fixtures/docling/page-3.json` 为固定 Docling 结果（DoclingDocument JSON）：标题/小节、段落（含缺位置样例）、无序/有序列表、4×3 表格（列头+数据）、内嵌 PNG 图片资源、furniture 页眉页脚（应被跳过）。
 - `tests/fixtures/docling/linkage-page.json`（双向联动样例页：全部块带位置，含 `BOTTOMLEFT` 坐标系样例）、`tests/fixtures/docling/broken-positions-page.json`（零尺寸无效 bbox 与缺位置样例）供联动用例使用。
-- `tests/fixtures/dict/ecdict-fixture.csv`（固定 ECDICT 样例 CSV，ECDICT 真实格式：13 列、引号包裹含逗号字段、字面 `\n` 分行、含空格/连字符/撇号/大写词条与重复行）由 `scripts/build-dictionary.mjs` 在词典用例中构建为临时词典目录，**不依赖真实数据文件**；真实数据准备见 README「词典数据准备」。
+- `tests/fixtures/dict/ecdict-fixture.csv`（固定 ECDICT 样例 CSV，ECDICT 真实格式：13 列、引号包裹含逗号字段、字面 `\n` 分行、含空格/连字符/撇号/大写词条与重复行）由 `scripts/build-dictionary.mjs` 在词典用例中构建为临时词典目录，**不依赖真实数据文件**；真实数据准备见 [configuration.md「词典数据准备」](configuration.md#词典数据准备ecdict离线查词)。
