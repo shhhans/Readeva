@@ -24,6 +24,72 @@ Docling mock 固定数据经 `tests/helpers/mock-docling.js` 的 `defaultDocumen
 
 端到端测试使用 Playwright（Chromium 无头模式，Windows 本机可运行），测试自行以**生产同一入口**（`server/index.js`，临时数据目录）启动独立服务进程，并在用例中真实重启服务。日常自动化的 Docling 依赖由 `tests/helpers/mock-docling.js` 提供：实现 docling-serve 兼容线协议（异步提交/状态轮询/结果获取）的 HTTP mock，返回固定 DoclingDocument JSON（`tests/fixtures/docling/`），验证对外行为及保存成果，不依赖真实外部服务。
 
+## 阅读器测试底座（Issue #70）
+
+面向阅读器前端与全栈 E2E 的轻量编写底座：内联解析页构造器 + 共享 Harness + 显式等待/计数契约。**后续新增阅读器 E2E 优先采用底座；存量 spec 按触碰时增量接入，不做批量迁移**。契约验证见 `tests/e2e/reader-harness.spec.js`；迁移示例见 `tests/e2e/word-notes.spec.js`（Issue #70 起，7 例断言语义不变）。
+
+### 内联解析页构造器 `tests/helpers/parsed-page-builder.js`
+
+`makeParsedPage({ blocks, regions? })` 在用例旁声明块与区域关系，输出既有解析 mock（`mock-docling` 的 `byPage`）可直接消费的 DoclingDocument JSON；相同声明重复解析身份不变（parseId 只由 blocks 决定）：
+
+```js
+const doc = makeParsedPage({
+  blocks: [
+    { type: 'heading', text: 'Page title' },                          // 自动补齐编号与默认坐标
+    { type: 'paragraph', text: 'Body text here' },                    // 确定性默认坐标（A4 点距堆叠）
+    { type: 'paragraph', text: 'No position', position: null },       // 显式无坐标（缺失位置样例）
+  ],
+  regions: [{ label: 'title', blocks: [0] }, { label: 'text', blocks: [1, 2] }], // 声明顺序 = 区域编号与阅读顺序
+});
+```
+
+- 块声明数组顺序即阅读顺序；区域归属由 `regions[].blocks` 下标直接表达；区域/单元编号（`r<n>`/`t<n>`）由声明顺序确定性生成。
+- 省略 `regions` 输出无 `readeva_layout` 的旧版块列表形态；不支持的结构（列表/表格/图片/furniture）按触碰时增量扩展，不预建通用框架。
+- 输出边界契约（阅读顺序、区域归属、默认坐标、显式无坐标）由 `reader-harness.spec.js` 经真实解析链路验证。
+
+### 共享 Harness `tests/helpers/reader-harness.js`
+
+`createReaderHarness(options)` 组合既有工具（`service.js` / `mock-docling` / `mock-minimax` / `buildDictionary`），封装导入、整本预解析与清理，替代各 spec 复制的启停样板：
+
+```js
+const harness = createReaderHarness({
+  pages: { 1: makeParsedPage({ /* ... */ }), 3: 'tests/fixtures/docling/word-boundary-page.json' },
+  preparse: 'all',        // 默认整本预解析（阅读期无后台补全干扰）；页码数组或 null 跳过
+  dictionary: true,       // fixture ECDICT 词典 → READEVA_ECDICT_DIR
+  minimax: { translate }, // 透传翻译 mock 选项；env 透传服务进程环境变量
+});
+await harness.start();    // beforeAll；导入 + 预解析完成即就绪
+await harness.close();    // afterAll；幂等；部分启动失败后调用只清理已创建资源
+```
+
+- **生命周期契约**：隔离沿用既有方式（独立服务进程 + 临时数据目录 + port 0）；`close()` 幂等；关闭后资源以公开可观察效果验证（端点不可达、临时目录移除）。
+- **Escape hatch**：`harness.service / docling / minimax / docId / dictDir / base` 原始句柄直通，测试可随时直接使用 Playwright 能力、mock 行为注入（`setBehavior` / `setDelay` / `setFailPages`）与服务端真值 fetch。
+- **交互原语（真实用户输入事件）**：`openReader(page, { to?, ready? })`（打开 + 归位目标页 + 解析就绪 + 内容就绪）、`gotoPage`、`clickWord`、`dragWordTo`（跨词拖选）、`saveFromPopover`（保存释义/译文）、`deleteNote`；查询辅助 `wordRect` / `anchorIdOf` / `notesAfterAnchor` / `fetchWordNotes`（服务端真值）。交互原语**不隐式等待全页异步任务**。
+
+### 稳定定位契约（阅读器复杂节点）
+
+普通控件优先按角色、名称、标签定位（如 `getByRole('button', { name: '删除' })`、`getByLabel('页码')`）；阅读器复杂节点**复用以下既有稳定 ID 与语义 data-* 属性**，登记为维护契约（样式类名调整不应破坏这些属性；调整属性需同步本表与底座）：
+
+| 节点 | 稳定标识 |
+| --- | --- |
+| 页面/导航 | `#viewer[data-page]`、`#page-input`（aria-label「页码」） |
+| 解析面板 | `#parse-content`、`#parse-state`、`#parse-blocks`、`.parse-entry[data-page-status]`、`.parse-entry-retry`、`.parse-entry-reparse` |
+| 区域树 | `.parse-region[data-region-id][data-region-label][data-has-position]`、`.parse-text-unit[data-text-unit-id][data-region-id]`、`.parse-block[data-block-id]`、`.region-label`（本地化显示文本；原始类别用 `data-region-label`） |
+| 原页覆盖层 | `.page-region-box` / `.page-text-box` / `.page-block-box`（`.hot` 悬浮、`.active` 选中） |
+| 整词选择 | `.q-word`（词 span，`word-selection` 引擎实现契约）、`.q-word.q-selected` |
+| 查询浮层 | `#query-popover`、`#qp-kind` / `#qp-source` / `#qp-save` / `#qp-save-status` / `#qp-status` / `#qp-retry` / `#qp-result` / `#qp-note` |
+| 结果卡 | `.block-translation[data-translation-state][data-source-kind][data-block-id\|data-region-id]`、`.word-note[data-note-id]` |
+| 组件事件 | `pdf-rendered`、`parse-blocks-changed`、`word-selection-query`（`web/` 模块间 CustomEvent） |
+
+### 显式等待与请求计数观察契约
+
+依赖布局的操作（如在结果卡渲染后拖选取坐标）前，**显式调用结果完成等待**；避免以 mock 文本前缀（如 `【译】`）判断完成：
+
+- `harness.expectCardDone(card)`：译文卡应用完成状态 `data-translation-state="done"`（done 卡经原子替换，即正文就位）；`error` 态同属性，由用例自行断言。
+- `harness.expectPopoverResult(page)`：查询浮层结果就绪（浮层可见且结果区已渲染）。
+- `harness.expectRequestCount(getCount, { from, delta })`：结果完成后验证请求计数恰为 `from + delta`（轮询至达标或超时，请求尚未发生时不会误判）。
+- `harness.expectNoFurtherRequests(getCount, { from, windowMs = 1500 })`：**具名静默窗口**——在指定窗口（默认 1500ms，可显式指定）内持续检查计数保持 `from`，窗口内出现追加调用即失败；**结论仅限该窗口**，不宣称未来永远没有追加请求。调用前应先完成结果等待并核对计数（进入时计数不符立即失败）。
+
 ## 用例与验收标准映射
 
 ### 书库与原页阅读（Issue #2）
@@ -222,7 +288,7 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 
 ### 保存产物：单词释义与暖砂默认配色（Issue #56）
 
-新增文件：`tests/e2e/word-notes.spec.js`（浏览器完整操作，主要证据）、`tests/e2e/word-notes-api.spec.js`（服务级黑盒）、`server/word-notes.js`（存储）、`web/word-notes.js`（产物块组件）；固定词典 fixture + 可控 mock MiniMax（行为脚本/请求计数）+ 固定 mock Docling，不依赖真实外部服务与密钥。
+新增文件：`tests/e2e/word-notes.spec.js`（浏览器完整操作，主要证据；Issue #70 起迁移至「阅读器测试底座」，7 例断言语义不变）、`tests/e2e/word-notes-api.spec.js`（服务级黑盒）、`server/word-notes.js`（存储）、`web/word-notes.js`（产物块组件）；固定词典 fixture + 可控 mock MiniMax（行为脚本/请求计数）+ 固定 mock Docling，不依赖真实外部服务与密钥。
 
 | # | 验收标准 | 用例与关键断言 |
 | --- | --- | --- |
