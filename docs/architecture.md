@@ -11,7 +11,7 @@
 ```
 
 - 客户端是浏览器应用，由 Readeva 服务静态托管（默认同源）；关闭浏览器不影响两个服务进程。
-- Readeva 服务是独立进程，监听地址/端口可配置（CLI 参数或环境变量，见 README「配置」）。
+- Readeva 服务是独立进程，监听地址/端口可配置（CLI 参数或环境变量，见 [configuration.md](configuration.md)）。
 - **Docling 解析服务**（Issue #3）是另一个独立进程（本机用 conda 环境 `readeva` 运行）：无状态，接收单页 PDF 字节流、返回结构化内容；地址在 Readeva 服务端配置（`--docling-url` / `READEVA_DOCLING_URL`），**客户端不接触解析服务地址与密钥**。
 - 客户端可在「服务设置」中指向其他 Readeva 服务地址（localStorage）；所有契约不依赖客户端与服务共享文件路径——导入上传字节流，阅读按 HTTP URL 取回 PDF 副本，**页解析由 Readeva 服务抽取单页后以字节流发送**。
 - 解析服务实现 docling-serve 兼容线协议（异步提交/状态轮询/结果获取），可被远端 docling-serve 或解析项目的正式服务替换；解析内容质量修复由解析项目承担，本项目只消费结果。
@@ -90,7 +90,7 @@ JSON 持久化使用「临时文件 + rename」原子写；Windows 上 rename �
 | GET | `/api/documents/:id/pages/:page/translations` | **取回当前页解析绑定的全部译文**（Issue #8）：`{ page, parseId, translations[] }`；译文按 parseId 读取——页解析被替换后旧译文不再出现；未解析/解析失败时 `{ parseId: null, translations: [] }` |
 | DELETE | `/api/documents/:id/pages/:page/translations` | **删除译文**（Issue #8，与 POST 同键）：body `{ parseId, source, targetLanguage? }` → 200 `{ deleted: true }` 删除并落盘（同文件串行链，只移除单条条目不改存储结构）；404 未知来源；409 parseId 不一致；400 非法参数；404 未知文档 |
 | GET | `/api/documents/:id/bundle` | **成果包导出**（Issue #10）：关联一致快照（已完成页解析 + 按 parseId 绑定译文 + 阅读位置 + PDF 内容身份 + 格式版本，不含 PDF），`Content-Disposition` 附件下载；未知文档 404 |
-| POST | `/api/documents/:id/bundle/inspect` | **成果包导入前校验**（Issue #10，零写入）：body = 成果包 JSON（大限额独立解析器）；校验结构（kind/formatVersion/页记录/译文条目）与内容身份（与目标文档 SHA-256 一致）；200 `{ matched, document, bundle, conflicts: { conflictPages, missingPages } }`；400 结构无效（含未知/更高格式版本）；409 内容身份不符（错误匹配零写入） |
+| POST | `/api/documents/:id/bundle/inspect` | **成果包导入前校验**（Issue #10，零写入）：body = 成果包 JSON（大限额独立解析器，请求体限额 512MB）；校验结构（kind/formatVersion/页记录/译文条目）与内容身份（与目标文档 SHA-256 一致）；200 `{ matched, document, bundle, conflicts: { conflictPages, missingPages } }`；400 结构无效（含未知/更高格式版本）；409 内容身份不符（错误匹配零写入） |
 | POST | `/api/documents/:id/bundle/import?mode=…` | **应用导入**（Issue #10）：bundle 以原始字节流上传（大包不重复序列化）；`mode=overwrite` 覆盖已有页面（页解析+绑定译文整体替换，旧 parseId 绑定译文随替换清除）/ `mode=missing` 仅导入缺失页面；写入前重新全部校验（错误匹配零写入）；任一页写入成功后恢复包内阅读位置；200 `{ mode, writtenPages, replacedPages, addedPages, skippedPages, translationsWritten, readingPosition }` |
 | DELETE | `/api/documents/:id` | **删除书库文档**（Issue #11，确认由客户端对话框实现，取消零请求）：标记先行的有序删除——① 删除标记（documents.json 条目移除并原子写回，内存 documents 同步）→ ② 成果移除（书库 PDF 副本、解析页记录与状态索引、译文、阅读位置）→ ③ 调度内存态清理（未开始任务移除；运行中任务返回后被写前存在性检查丢弃，不重建被删除成果）。**导入源文件不在书库内，不触碰**。200 `{ deleted: true, id, warnings }`（warnings 通常为空，残留删除失败时逐项记录）；未知/已删除文档 404（与其他文档级端点一致） |
 

@@ -98,7 +98,7 @@ await harness.close();    // afterAll；幂等；部分启动失败后调用只�
 
 | # | 验收标准 | 用例与关键断言 |
 | --- | --- | --- |
-| 1 | Windows 启动浏览器应用与独立服务，可重复启动并有说明 | 测试每次运行以 `node server/index.js` 启动服务并等待 `listening on` 输出；启动/配置说明见 README；`npm test` 即可重复验证 |
+| 1 | Windows 启动浏览器应用与独立服务，可重复启动并有说明 | 测试每次运行以 `node server/index.js` 启动服务并等待 `listening on` 输出；启动/配置说明见 README「快速开始」与 [configuration.md](configuration.md)；`npm test` 即可重复验证 |
 | 2 | 导入多份有文字层 PDF，保存副本，内容摘要身份，同内容不重复 | 「导入多份 PDF 后书库列出」+「相同内容不同文件名不会产生重复身份」：导入后列表 2 行；改名重导后仍 2 行且提示「已存在」；身份列为 SHA-256 前缀 |
 | 3 | 书库可列出及再次打开，原页保留原始排版 | 「书库可再次打开文档，原页按原始排版渲染」：书库行点「打开」；PDF.js canvas 渲染完成且像素断言存在大量文字像素（非空白），页数与 PDF 内容一致（8 页） |
 | 4 | 翻页、页码跳转、缩放；自动保存并恢复上次阅读页 | 「支持翻页、页码跳转和缩放」（下一页 ×2、跳页到 5、放大 120%/还原 100%）+「阅读位置变化后自动持久保存」（轮询服务端进度直至 `6:1.2`）+「重启服务后新浏览器会话恢复」（杀掉服务进程、同数据目录重启、全新浏览器上下文打开恢复第 6 页与 120%） |
@@ -191,7 +191,7 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 2 | 查询结果展示词典提供的释义等可用信息，无词条时明确反馈 | 命中卡片展示释义等全部字段（服务级断言完整字段：phonetic/translation/definition/pos/collins/oxford/tag/bnc/frq/exchange）；「未收录词条」：查询不存在的词 → 卡片明确反馈「词典未收录「document」」；服务级 404 `{error:"entry not found"}`；非法参数（缺 word/仅空白/超长）400 |
 | 3 | 词典数据准备后断网仍可查询，保留所需许可声明 | 「解析服务不可用仍可查词」：关闭 Docling mock 后查词仍命中（查询为服务端纯本地文件操作，不访问网络；构建产物不含网络资源 audio/detail）；许可声明保留在构建产物 manifest（MIT 许可全文 + 数据来源）与结果卡片脚注（ECDICT · MIT License），并由构建脚本用例断言 |
 | 4 | 首版不维护查词历史 | 查词后断言浏览器 localStorage 无任何词典/历史键；服务端无查词存储（无历史文件，仅只读查询） |
-| 5 | 浏览器流程验证选词、离线命中及无词条情况；依赖和数据下载由 Hans 执行，提供命令 | 选词、命中、未收录、词典未准备均为真实浏览器操作；数据准备命令在 README「词典数据准备」与构建脚本用例中固化。**Issue #55 起交互改为整词选择 + 查询浮层**（见 Issue #55 节）：单击整词打开浮层、关闭按钮/Escape 关闭清除；未收录/词典未准备改为自动回退 LLM 并标注来源（浏览器用例配 mock MiniMax） |
+| 5 | 浏览器流程验证选词、离线命中及无词条情况；依赖和数据下载由 Hans 执行，提供命令 | 选词、命中、未收录、词典未准备均为真实浏览器操作；数据准备命令在 [configuration.md「词典数据准备」](configuration.md#词典数据准备ecdict离线查词) 与构建脚本用例中固化。**Issue #55 起交互改为整词选择 + 查询浮层**（见 Issue #55 节）：单击整词打开浮层、关闭按钮/Escape 关闭清除；未收录/词典未准备改为自动回退 LLM 并标注来源（浏览器用例配 mock MiniMax） |
 
 补充用例：「构建脚本」（固定 CSV → 键去重/字节序排序/许可声明落盘/索引与词条文件一一对应；缺文件报错）；「词典数据未准备」服务级 503（显式空目录，不依赖真实数据是否已构建）；「离线查询」用独立服务+关闭 mock 证明不依赖解析服务。`GET /api/dictionary/lookup` 端点保留（服务级用例继续覆盖归一化/归因/未收录语义）；`web/dictionary.js` 组件由 `web/word-selection.js` + `web/selection-query.js` 取代。
 
@@ -300,7 +300,7 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 6 | 逐块删除不影响原文、其他产物或当前查询缓存；重开后已删块不恢复 | 浏览器删除后其他页产物保留、同词查询缓存命中（请求计数零新增）、重开不恢复；删除后同查询再保存为同身份新块 |
 | 7 | 保存产物纳入成果包导出导入、解析替换和文档删除规则；格式兼容、旧译文保留、错配 parseId 不接纳 | API：导出含 `wordNotes`、导入第二服务恢复同身份与锚点（译文同恢复）；无 `wordNotes` 旧格式包导入成功（译文恢复、产物空）；错配 parseId/非法身份/非法锚点/空白结果/重复条目 400 零写入；**导入前按原文与结果重算产物内容身份：身份不一致（含合法形态伪造 id）400 且全页零写入（多页包校验先行，合法页不部分写入）、合法导入后同内容保存仍 duplicated 同身份不产生第二块**；覆盖导入整体替换（先清后写、旧 parseId 绑定清除）；解析替换（新 parseId）旧文件真删；文档删除移除 word-notes 目录、同内容重导为空集合 |
 | 8 | 浏览器闭环与保存失败可重试；必要时 HTTP 黑盒补并发写入断言 | 「保存失败可重试」：解析记录删除后保存 409 就地提示、按钮恢复可重试、恢复后重试成功（失败零写入以落盘文件直证）；API 并发：8 路并发保存串行链合并不丢条目（落盘文件合法 JSON）、同内容并发仅一次落盘其余 duplicated |
-| 9 | 更新术语与文档；新契约可支持后续选文译文而不要求提前实现拖选 | GLOSSARY「保存产物」/「整词选择」暖砂配色、architecture（数据模型/API/生命周期/成果包/删除范围/新章节）、README、v1-spec 配色表述同步；保存契约字段（sourceText ≤20k、sourceRanges、anchorUnitId）与查询类型解耦，选文译文复用无需本实现改动 |
+| 9 | 更新术语与文档；新契约可支持后续选文译文而不要求提前实现拖选 | GLOSSARY「保存产物」/「整词选择」暖砂配色、architecture（数据模型/API/生命周期/成果包/删除范围/新章节）、README（功能说明已迁至 docs/features.md）、v1-spec 配色表述同步；保存契约字段（sourceText ≤20k、sourceRanges、anchorUnitId）与查询类型解耦，选文译文复用无需本实现改动 |
 
 补充：暖砂默认配色（悬浮/来源 `#F7F0DF`、选中 `#EAD7A5`、强调 `#8A6B30`）由 word-notes.spec 专例断言（悬浮底色、选中底色、浮层来源标签与保存入口、产物定位轮廓强调色），selection-query.spec 悬浮用例同步更新为暖砂向量；`scripts/build-dictionary.mjs` 目录换入增加 EPERM/EBUSY/EACCES 有限重试（Windows 原子换入瞬态锁，与 `server/fs-utils.js` 同既有模式，修复间歇性 beforeAll 误报）。全部 250 用例 Windows 本机 `npx playwright test` 全绿（约 10.5 分钟，串行单 worker）。mock LLM 证据不作为真实模型质量证据；真实 MiniMax 接入验证沿用 `scripts/verify-real-minimax.mjs`（本轮未重跑）。
 
@@ -322,7 +322,7 @@ B1 规模回归：「B1 规模回归：进度/重排接口走轻量状态索引�
 | 5 | 逐块删除持久生效；保存/删除失败可识别可重试；未成功不呈现为已保存/已删除 | 「保存失败可重试」（解析记录删除 → 409 就地提示 + 失败零写入落盘直证 + 恢复后重试成功）、「删除失败可重试」（DELETE 409 → 卡片保留 + 落盘不变 + 重试成功 + 重开不恢复）；「在途结果隔离」中未保存预览零产物；**Fix1 B1**：「删除悬停中的保存块」（成功移除清理来源高亮、普通选区保留）、「删除失败（409）」（失败保留关联、重试成功清理）、「解析替换批量移除」（替换后无残留） |
 | 6 | 成果包往返、parseId 替换/保留、文档删除、旧译文兼容、在途结果隔离 | word-notes-api #57 组（成果包往返 + 非法 kind/targetLanguage 400 零写入）与 #56 既有生命周期组全绿（解析替换清除旧绑定、文档删除移除目录、无 wordNotes 旧格式包兼容、8 路并发保存串行链）；selection-save「在途结果隔离」（慢预览 Esc 后晚响应不重开、无自动保存） |
 | 7 | 浏览器串起完整流程；回归区域操作与双向联动；必要时 HTTP 黑盒 | selection-save 12 例全流程（拖选→保存→悬停→复制→重开/重启→删除）+「回归」用例（区域译文卡紧随区域节点、双向联动 `.page-text-box` active、缓存计数：重开后 +1 / 同页重复 +0）+ 既有 region-tree/selection-query/linkage 套件全量回归 |
-| 8 | 同步术语、产品说明及验收映射；35 条故事逐项覆盖 | GLOSSARY「保存产物/整词选择/查询浮层/临时查询」、architecture（数据模型/API/保存产物章节）、README 功能条目、本节映射表（下表）；mock 证据不作为真实 LLM/Docling 质量证明 |
+| 8 | 同步术语、产品说明及验收映射；35 条故事逐项覆盖 | GLOSSARY「保存产物/整词选择/查询浮层/临时查询」、architecture（数据模型/API/保存产物章节）、README 功能条目（已迁至 docs/features.md）、本节映射表（下表）；mock 证据不作为真实 LLM/Docling 质量证明 |
 
 **父规格 #54 全部 35 条用户故事 → 覆盖证据映射**（Story → 交付轮次 → 证据）：
 
@@ -412,4 +412,4 @@ GitHub Actions 中 `checks` 成功后，`windows-latest` 与 `ubuntu-latest` 各
 - `tests/fixtures/sample-a.pdf`（8 页）、`tests/fixtures/sample-b.pdf`（4 页）由 `scripts/make-fixtures.mjs`（pdf-lib）生成：带真实文字层、含标题/段落/表格/矢量图形页，创建日期固定。`npm run fixtures` 可再生成。
 - `tests/fixtures/docling/default-page.json`、`tests/fixtures/docling/page-3.json` 为固定 Docling 结果（DoclingDocument JSON）：标题/小节、段落（含缺位置样例）、无序/有序列表、4×3 表格（列头+数据）、内嵌 PNG 图片资源、furniture 页眉页脚（应被跳过）。
 - `tests/fixtures/docling/linkage-page.json`（双向联动样例页：全部块带位置，含 `BOTTOMLEFT` 坐标系样例）、`tests/fixtures/docling/broken-positions-page.json`（零尺寸无效 bbox 与缺位置样例）供联动用例使用。
-- `tests/fixtures/dict/ecdict-fixture.csv`（固定 ECDICT 样例 CSV，ECDICT 真实格式：13 列、引号包裹含逗号字段、字面 `\n` 分行、含空格/连字符/撇号/大写词条与重复行）由 `scripts/build-dictionary.mjs` 在词典用例中构建为临时词典目录，**不依赖真实数据文件**；真实数据准备见 README「词典数据准备」。
+- `tests/fixtures/dict/ecdict-fixture.csv`（固定 ECDICT 样例 CSV，ECDICT 真实格式：13 列、引号包裹含逗号字段、字面 `\n` 分行、含空格/连字符/撇号/大写词条与重复行）由 `scripts/build-dictionary.mjs` 在词典用例中构建为临时词典目录，**不依赖真实数据文件**；真实数据准备见 [configuration.md「词典数据准备」](configuration.md#词典数据准备ecdict离线查词)。
