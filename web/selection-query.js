@@ -14,6 +14,7 @@ import {
   renderMultilineText,
   truncatePreview,
 } from './dom-utils.js';
+import { EXPRESSION_TYPE_LABELS, VOCABULARY_UNCONFIGURED } from './vocabulary-shared.js';
 import { BLOCKS_CHANGED_EVENT } from './parse-panel.js';
 import { WORD_NOTE_SAVED_EVENT } from './word-notes.js';
 import { WORD_SELECTION_CLEAR_EVENT, WORD_SELECTION_QUERY_EVENT } from './word-selection.js';
@@ -67,12 +68,6 @@ const POS_LABELS = {
 const STATIC_ATTRIBUTION_TEXT = '释义来自本地 ECDICT 词典（MIT License）· 离线查询';
 
 /** 词条/表达类型 → 展示文案（Issue #85 个人词典 mock 词典 expressionType）。 */
-const EXPRESSION_TYPE_LABELS = {
-  word: '单词',
-  'phrasal-verb': '短语动词',
-  collocation: '固定搭配',
-  idiom: '习语',
-};
 
 function formatPos(raw) {
   if (!raw || !/^[a-z0-9]+:/i.test(raw)) return null;
@@ -847,10 +842,11 @@ export class SelectionQuery {
     const vocab = this.el.vocab;
     if (!vocab) return;
     this.renderVocabLoading(descriptor);
+    vocab.querySelector('.vocab-loading')?.remove();
     const error = document.createElement('p');
     error.className = 'vocab-error-text';
     if (err?.status === 503) {
-      error.textContent = '词汇服务未配置：请在服务端设置 MINIMAX_API_KEY 后重启服务。';
+      error.textContent = VOCABULARY_UNCONFIGURED;
     } else if (err?.status === 409) {
       error.textContent = '解析已更新，词汇发现已失效：请重新选择后重试。';
     } else {
@@ -1100,7 +1096,7 @@ export class SelectionQuery {
     collect.type = 'button';
     collect.className = 'vocab-collect';
     collect.dataset.senseId = sense.senseId;
-    collect.textContent = item.collectedAssetId && isRecommended ? '保存本次语境' : '收录';
+    collect.textContent = item.collectedAssetIds?.[sense.senseId] ? '保存本次语境' : '收录';
     const collectStatus = document.createElement('span');
     collectStatus.className = 'vocab-collect-status';
     collectStatus.hidden = true;
@@ -1154,7 +1150,9 @@ export class SelectionQuery {
       });
       // 更新缓存中的发现载荷：该项义项已收录（界面与缓存一致）。
       delete collect.dataset.operationId;
-      item.collectedAssetId = response.asset?.id ?? item.collectedAssetId;
+      item.collectedAssetIds ??= {};
+      item.collectedAssetIds[sense.senseId] = response.asset?.id ?? null;
+      if (viaRecommended) item.collectedAssetId = response.asset?.id ?? item.collectedAssetId;
       const wasCollected = collect.textContent === '保存本次语境';
       collect.textContent = '保存本次语境';
       collect.disabled = false;

@@ -530,6 +530,21 @@ test.describe('两阶段词汇发现：LLM 发现表达 → 程序查候选义�
     minimax.setBehavior(null);
   });
 
+  test('lookup includes the seed when discovery returns another expression', async () => {
+    scriptDiscovery(
+      { expressions: [{ expression: 'cabin crew', form: 'cabin crew' }] },
+      { selections: [{ expression: 'cabin', senseId: 'cabin.2' }] },
+    );
+    const res = await discover({ seed: 'cabin', context: 'The cabin crew prepared for landing.' });
+    const body = await res.json();
+    expect(body.items.find((item) => item.expression === 'cabin')).toMatchObject({
+      status: 'matched',
+      recommendedSenseId: 'cabin.2',
+    });
+    expect(body.items.find((item) => item.expression === 'cabin crew').status).toBe('not-in-dictionary');
+    expect(minimax.requests.at(-1).text).toContain('cabin.2');
+  });
+
   test('匹配：LLM 发现表达 → 程序查 mock 词典候选义项 → LLM 选择 → 程序校验通过', async () => {
     scriptDiscovery(
       { expressions: [{ expression: 'turn down', form: 'turned down' }] },

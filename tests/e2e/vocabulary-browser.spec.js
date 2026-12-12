@@ -32,6 +32,59 @@ const PAGE_3 = makeParsedPage({
   blocks: [{ type: 'paragraph', text: 'She turned down the job offer without any hesitation at all.' }],
 });
 
+test('alternate sense remains collected across cached reopen without linking recommendation to it', async ({
+  page,
+}) => {
+  const isolated = createReaderHarness({ pages: { 1: PAGE_1 }, vocabLlm: {} });
+  try {
+    await isolated.start();
+    isolated.vocabMinimax.setBehavior(
+      vocabSteps(
+        { expressions: [{ expression: 'turn down', form: 'turned down' }] },
+        { selections: [{ expression: 'turn down', senseId: 'turn-down.1' }] },
+      ),
+    );
+    await isolated.openReader(page);
+    await isolated.clickWord(page, 'turned');
+    const item = page.locator('.vocab-item[data-expression="turn down"]');
+    await expect(item).toBeVisible();
+    await item.locator('.vocab-more').click();
+    await item.locator('.vocab-sense[data-sense-id="turn-down.2"] .vocab-collect').click();
+    await expect(
+      item.locator('.vocab-sense[data-sense-id="turn-down.2"] .vocab-collect-status'),
+    ).toBeVisible();
+    const alt = (await isolated.fetchVocabAssets()).find((asset) => asset.senseId === 'turn-down.2');
+    await page.locator('#qp-close').click();
+    await isolated.clickWord(page, 'turned');
+    await expect(item.locator('.vocab-sense[data-sense-id="turn-down.1"] .vocab-collect')).toHaveText('收录');
+    await item.locator('.vocab-more').click();
+    const button = item.locator('.vocab-sense[data-sense-id="turn-down.2"] .vocab-collect');
+    await expect(button).toHaveText('保存本次语境');
+    await expect
+      .poll(async () => {
+        const events = (await (await fetch(`${isolated.base}/api/vocabulary/events`)).json()).events;
+        return events.filter(
+          (event) => event.type === 'recommendation-shown' && event.detail?.expression === 'turn down',
+        ).length;
+      })
+      .toBe(2);
+    const events = (await (await fetch(`${isolated.base}/api/vocabulary/events`)).json()).events;
+    expect(
+      events
+        .filter((event) => event.type === 'recommendation-shown')
+        .every((event) => event.assetId !== alt.id),
+    ).toBe(true);
+    await button.click();
+    await expect
+      .poll(
+        async () => (await isolated.fetchVocabAssets()).find((asset) => asset.id === alt.id).readingsCount,
+      )
+      .toBe(2);
+  } finally {
+    await isolated.close();
+  }
+});
+
 /** 两阶段行为脚本：第一步发现表达，第二步选择义项。 */
 function vocabSteps(discovery, selection) {
   return [{ text: JSON.stringify(discovery) }, { text: JSON.stringify(selection) }];
@@ -125,9 +178,35 @@ test.describe('查询浮层：词汇发现与收录', () => {
     await expect(altSense.locator('.vocab-sense-gloss')).toContainText('调低');
     await altSense.locator('.vocab-collect').click();
     await expect(altSense.locator('.vocab-collect-status')).toContainText('已收录到个人词典');
+    await page.locator('#qp-close').click();
+    await harness.clickWord(page, 'turned');
+    const reopened = page.locator('.vocab-item[data-expression="turn down"]');
+    await expect(reopened.locator('.vocab-sense[data-sense-id="turn-down.1"] .vocab-collect')).toHaveText(
+      '保存本次语境',
+    );
+    await reopened.locator('.vocab-more').click();
+    await expect(reopened.locator('.vocab-sense[data-sense-id="turn-down.2"] .vocab-collect')).toHaveText(
+      '保存本次语境',
+    );
 
     const assets = await harness.fetchVocabAssets();
     expect(assets.find((a) => a.senseId === 'turn-down.2')).toBeTruthy();
+    const recommended = assets.find((a) => a.senseId === 'turn-down.1');
+    await expect
+      .poll(async () => {
+        const body = await (await fetch(`${harness.base}/api/vocabulary/events`)).json();
+        return body.events.find(
+          (event) => event.type === 'recommendation-shown' && event.detail?.expression === 'turn down',
+        )?.assetId;
+      })
+      .toBe(recommended.id);
+    const before = assets.find((a) => a.senseId === 'turn-down.2').readingsCount;
+    await reopened.locator('.vocab-sense[data-sense-id="turn-down.2"] .vocab-collect').click();
+    await expect
+      .poll(
+        async () => (await harness.fetchVocabAssets()).find((a) => a.senseId === 'turn-down.2').readingsCount,
+      )
+      .toBe(before + 1);
     // 改选不覆盖原推荐义项的资产（不同义项分别收录为不同资产）。
     expect(assets.filter((a) => a.headword === 'turn down')).toHaveLength(2);
   });
@@ -240,9 +319,40 @@ test.describe('查询浮层：词汇发现与收录', () => {
     await harness.clickWord(page, 'turned');
     await harness.expectPopoverResult(page);
     await expect(page.locator('#qp-vocab .vocab-error-text')).toContainText('词汇发现失败');
+    await expect(page.locator('#qp-vocab .vocab-loading')).toHaveCount(0);
     await expect(page.locator('#qp-vocab .vocab-keep')).toBeEnabled();
     await expect(page.locator('#qp-result')).toBeVisible();
   });
+  test('clicked seed remains available when discovery finds another expression', async ({ page }) => {
+    harness.vocabMinimax.setBehavior(
+      vocabSteps(
+        { expressions: [{ expression: 'cabin crew', form: 'Cabin' }] },
+        { selections: [{ expression: 'cabin', senseId: 'cabin.2' }] },
+      ),
+    );
+    await harness.openReader(page, { to: 1 });
+    await harness.clickWord(page, 'Cabin');
+    await harness.expectPopoverResult(page);
+    const item = page.locator('.vocab-item[data-expression="cabin"]');
+    await expect(item.locator('.vocab-sense[data-sense-id="cabin.2"]')).toBeVisible();
+    await item.locator('.vocab-more').click();
+    await item.locator('.vocab-sense[data-sense-id="cabin.1"] .vocab-collect').click();
+    await expect(item.locator('.vocab-sense[data-sense-id="cabin.1"] .vocab-collect-status')).toBeVisible();
+    await expect(page.locator('.vocab-item[data-expression="cabin crew"]')).toBeVisible();
+  });
+  for (const status of [409, 503]) {
+    test(`discovery ${status} leaves no loading state`, async ({ page }) => {
+      await page.route('**/api/vocabulary/discover', (route) =>
+        route.fulfill({ status, json: { error: 'unavailable' } }),
+      );
+      await harness.openReader(page, { to: 1 });
+      await harness.clickWord(page, 'turned');
+      await harness.expectPopoverResult(page);
+      await expect(page.locator('#qp-vocab .vocab-error-text')).toBeVisible();
+      await expect(page.locator('#qp-vocab .vocab-loading')).toHaveCount(0);
+      await expect(page.locator('#qp-vocab .vocab-keep')).toBeEnabled();
+    });
+  }
   test('拖选翻译：查询结果下方推荐区展示发现的短语并可直接收录', async ({ page }) => {
     harness.vocabMinimax.setBehavior(
       vocabSteps(

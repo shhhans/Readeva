@@ -1,3 +1,4 @@
+import { EXPRESSION_TYPE_LABELS, VOCABULARY_UNCONFIGURED, VOCABULARY_EMPTY } from './vocabulary-shared.js';
 import {
   fetchVocabularyService,
   fetchVocabularyAssets,
@@ -22,12 +23,6 @@ import {
  */
 
 /** 表达类型 → 展示文案。 */
-const EXPRESSION_TYPE_LABELS = {
-  word: '单词',
-  'phrasal-verb': '短语动词',
-  collocation: '固定搭配',
-  idiom: '习语',
-};
 
 /** 定位失效原因 → 展示文案。 */
 const LOCATION_REASON_LABELS = {
@@ -162,11 +157,7 @@ export class VocabularyPage {
       return;
     }
     this.el.empty.hidden = assets.length > 0;
-    this.el.empty.textContent = assets.length
-      ? ''
-      : this.q.trim()
-        ? '没有匹配的收录项。'
-        : '还没有收录内容。在阅读中点击单词或拖选翻译，确认义项后即可收录到个人词典。';
+    this.el.empty.textContent = assets.length ? '' : this.q.trim() ? '没有匹配的收录项。' : VOCABULARY_EMPTY;
     this.el.list.replaceChildren();
     for (const asset of assets) {
       this.el.list.append(this.buildAssetCard(asset));
@@ -516,9 +507,7 @@ export class VocabularyPage {
       const error = document.createElement('p');
       error.className = 'vocab-error-text';
       error.textContent =
-        err?.status === 503
-          ? '词汇服务未配置：请在服务端设置 MINIMAX_API_KEY 后重启服务。'
-          : `词汇发现失败：${err?.message ?? '未知错误'}`;
+        err?.status === 503 ? VOCABULARY_UNCONFIGURED : `词汇发现失败：${err?.message ?? '未知错误'}`;
       created.append(error);
     }
   }

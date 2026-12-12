@@ -1513,7 +1513,8 @@ async function collectSense({
       sourceRanges: reading.sourceRanges,
       capturedAt: now,
     });
-    if (!duplicated) vocabularyStore.linkRecommendation(recommendationId, { assetId: asset.id });
+    if (!duplicated && viaRecommended)
+      vocabularyStore.linkRecommendation(recommendationId, { assetId: asset.id });
     if (!duplicated)
       await vocabularyStore.recordEvent({
         type: 'collected',
@@ -1861,11 +1862,15 @@ app.post('/api/vocabulary/discover', async (req, res, next) => {
     const seen = new Set();
     const items = [];
     const matchedItems = [];
-    for (const found of discovered.expressions) {
-      const key = normalizeLookupKey(found.expression);
+    const seedHit = mode === 'lookup' ? vocabularyDictionary.lookup(seed) : null;
+    const expressions = seedHit
+      ? [{ expression: seedHit.entry.headword, form: seed }, ...discovered.expressions]
+      : discovered.expressions;
+    for (const found of expressions) {
+      const hit = vocabularyDictionary.lookup(found.expression);
+      const key = normalizeLookupKey(hit?.entry.headword ?? found.expression);
       if (!key || seen.has(key)) continue;
       seen.add(key);
-      const hit = vocabularyDictionary.lookup(found.expression);
       if (!hit) {
         items.push({
           expression: found.expression,
@@ -1892,6 +1897,13 @@ app.post('/api/vocabulary/discover', async (req, res, next) => {
         recommendedSenseId: null,
         matchedSense: null,
         collectedAssetId: null,
+        collectedAssetIds: Object.fromEntries(
+          hit.entry.senses.map((sense) => [
+            sense.senseId,
+            vocabularyStore.findAsset(assetIdentity(VOCABULARY_SOURCE.id, hit.entry.entryId, sense.senseId))
+              ?.id ?? null,
+          ]),
+        ),
       };
       items.push(item);
       matchedItems.push(item);
@@ -1946,7 +1958,7 @@ app.post('/api/vocabulary/discover', async (req, res, next) => {
 app.post('/api/vocabulary/events/shown', async (req, res, next) => {
   try {
     const items = Array.isArray(req.body?.items) ? req.body.items : [];
-    for (const item of items.slice(0, 3)) {
+    for (const item of items.slice(0, 4)) {
       if (typeof item?.expression !== 'string' || !item.expression.trim()) continue;
       const asset = typeof item.assetId === 'string' ? vocabularyStore.getAsset(item.assetId) : null;
       await vocabularyStore.recordEvent({

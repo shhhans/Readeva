@@ -332,7 +332,7 @@ test.describe('待匹配候选：筛选、尝试匹配与绑定转正', () => {
 
   test('a new reading after binding remains visible as pending', async ({ page }) => {
     harness.vocabMinimax.setBehavior(
-      vocabSteps({ expressions: [{ expression: 'serendipity', form: 'pressure' }] }, {}),
+      vocabSteps({ expressions: [{ expression: 'serendipity', form: 'pressure' }] }, { selections: [] }),
     );
     await harness.openReader(page, { to: 3 });
     await harness.clickWord(page, 'pressure');
@@ -344,6 +344,39 @@ test.describe('待匹配候选：筛选、尝试匹配与绑定转正', () => {
     const cards = page.locator('.vocab-candidate-card').filter({ hasText: 'serendipity' });
     await expect(cards).toHaveCount(2);
     await expect(cards.filter({ hasText: '\u5f85\u5339\u914d' })).toHaveCount(1);
+  });
+
+  test('candidate matching includes its seed when discovery returns another expression', async ({ page }) => {
+    const parsed = await (await fetch(`${harness.base}/api/documents/${docId}/pages/3/parse/result`)).json();
+    const response = await fetch(`${harness.base}/api/vocabulary/candidates`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        expression: 'cabin',
+        sentence: 'The cabin crew prepared for landing.',
+        reading: {
+          documentId: docId,
+          page: 3,
+          parseId: parsed.parse.parseId,
+          anchorUnitId: parsed.parse.blocks[0].id,
+        },
+      }),
+    });
+    const candidate = (await response.json()).candidate;
+    harness.vocabMinimax.setBehavior(
+      vocabSteps(
+        { expressions: [{ expression: 'cabin crew', form: 'cabin crew' }] },
+        { selections: [{ expression: 'cabin', senseId: 'cabin.2' }] },
+      ),
+    );
+    await openVocabularyFromLibrary(page);
+    await page.locator('#library-vocabulary-button').click();
+    await page.locator('#vocab-filter-candidates').click();
+    const card = page.locator(`.vocab-candidate-card[data-candidate-id="${candidate.id}"]`);
+    await card.locator('.vocab-match-toggle').click();
+    await expect(card.locator('.vocab-sense[data-sense-id="cabin.2"] .vocab-bind')).toBeVisible();
+    await card.locator('.vocab-sense[data-sense-id="cabin.1"] .vocab-bind').click();
+    await expect(card).toContainText('已绑定');
   });
 
   test('删除候选', async ({ page }) => {
