@@ -230,6 +230,106 @@ export function requestDeleteWordNote(id, page, noteId, parseId) {
   });
 }
 
+/* ---------------- 个人词典：统一资产模型（Issue #85） ---------------- */
+
+/** 个人词典服务信息：{ configured, model, source }（source 标注 mock 属性）。 */
+export const fetchVocabularyService = () => request('/api/vocabulary/service');
+
+/**
+ * 两阶段词汇发现（Issue #85）：mode='lookup'（点击查词）|'selection'（拖选推荐）；
+ * seed 为点击词/选文，context 为所在句子或选文。documentId/page/parseId 可选
+ * （提供时必须针对当前页解析）。返回 { source, model, items }；503 未配置、
+ * 502 LLM 故障/异常结构化返回；未命中不是错误（items 内标注）。
+ */
+export function requestVocabularyDiscover({ mode, seed, context, documentId, page, parseId }) {
+  return request('/api/vocabulary/discover', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mode, seed, context, documentId, page, parseId }),
+  });
+}
+
+/**
+ * 收录（Issue #85）：确认义项后写入学习资产。201 新建 / 200 复用（阅读记录按
+ * 语境身份去重，重试幂等）。senseRef 引用必须真实存在（400 拒绝非法引用）。
+ */
+export function requestVocabularyCollect({
+  operationId,
+  recommendationId,
+  senseRef,
+  sentence,
+  form,
+  formStart,
+  formEnd,
+  reading,
+  viaRecommended,
+}) {
+  return request('/api/vocabulary/collect', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      operationId,
+      recommendationId,
+      senseRef,
+      sentence,
+      form,
+      formStart,
+      formEnd,
+      reading,
+      viaRecommended,
+    }),
+  });
+}
+
+/** 保留待匹配候选（Issue #85）：尚未找到词典依据的表达及语境。 */
+export function requestKeepCandidate({ operationId, recommendationId, expression, sentence, form, reading }) {
+  return request('/api/vocabulary/candidates', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ operationId, recommendationId, expression, sentence, form, reading }),
+  });
+}
+
+/** 候选绑定转正：取得词典依据并选定义项后绑定资产（阅读语境迁移）。 */
+export function requestBindCandidate(id, { senseRef, viaRecommended }) {
+  return request(`/api/vocabulary/candidates/${encodeURIComponent(id)}/bind`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ senseRef, viaRecommended }),
+  });
+}
+
+/** 记录实际展示的推荐。 */
+export function recordVocabularyShown(items) {
+  return request('/api/vocabulary/events/shown', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ items }),
+  });
+}
+/** 资产列表（q 搜索词条/释义/原句；按最近收录排序）。 */
+export function fetchVocabularyAssets(q = '') {
+  const query = q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+  return request(`/api/vocabulary/assets${query}`);
+}
+
+/** 资产详情（含逐条阅读记录的定位有效性与关联行为记录）。 */
+export const fetchVocabularyAsset = (id) => request(`/api/vocabulary/assets/${encodeURIComponent(id)}`);
+
+/** 删除收录项（不修改来源词典或原文旁的已保存成果）。 */
+export const deleteVocabularyAsset = (id) =>
+  request(`/api/vocabulary/assets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+/** 候选列表（status = all | pending | bound）。 */
+export function fetchVocabularyCandidates(status = 'all') {
+  const query = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
+  return request(`/api/vocabulary/candidates${query}`);
+}
+
+/** 删除候选。 */
+export const deleteVocabularyCandidate = (id) =>
+  request(`/api/vocabulary/candidates/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
 /* ---------------- 成果包导出/导入（Issue #10） ---------------- */
 
 /**

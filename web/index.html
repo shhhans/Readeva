@@ -17,6 +17,7 @@
         <input id="import-input" type="file" accept="application/pdf,.pdf" multiple hidden />
         <input id="bundle-import-input" type="file" accept="application/json,.json" hidden />
         <button id="settings-button" type="button">服务设置</button>
+        <button id="library-vocabulary-button" type="button" title="打开个人词典：收录的学习资产与待匹配候选">个人词典</button>
       </header>
       <main class="library-main">
         <p id="import-status" class="status" hidden></p>
@@ -109,6 +110,8 @@
           <span id="zoom-level" class="mono">100%</span>
           <button id="zoom-in" type="button" title="放大">＋</button>
           <button id="zoom-fit" type="button" title="适配宽度">适配宽度</button>
+          <span class="controls-divider"></span>
+          <button id="reader-vocabulary-button" type="button" title="打开个人词典">个人词典</button>
         </div>
       </header>
       <p id="reader-error" class="status" hidden></p>
@@ -160,6 +163,9 @@
                 <button id="qp-retry" type="button" hidden>重试</button>
               </div>
               <div id="qp-result" class="qp-result" hidden></div>
+              <!-- 个人词典区（Issue #85）：词汇发现结果（模拟来源词典义项 + 收录/保留候选），
+                   与主查询并行独立降级，不阻断主查询。 -->
+              <div id="qp-vocab" class="qp-vocab" hidden></div>
             </div>
             <footer id="qp-footer" class="dict-card-footer" hidden></footer>
           </div>
@@ -181,6 +187,31 @@
           </div>
         </form>
       </dialog>
+    </section>
+
+    <!-- 个人词典视图（Issue #85）：收录资产与待匹配候选的集合视图。 -->
+    <section id="view-vocabulary" class="view" hidden>
+      <header class="topbar">
+        <button id="vocab-back-button" type="button">← 书库</button>
+        <h1>个人词典</h1>
+        <span id="vocab-source-badge" class="mock-badge" hidden></span>
+        <span class="spacer"></span>
+        <input
+          id="vocab-search"
+          type="search"
+          placeholder="搜索单词、释义或原句"
+          aria-label="搜索个人词典"
+        />
+        <div id="vocab-filter" class="vocab-filter" role="group">
+          <button id="vocab-filter-assets" type="button" class="active" title="已收录的学习资产">收录资产</button>
+          <button id="vocab-filter-candidates" type="button" title="尚未找到词典依据的待匹配候选">待匹配候选</button>
+        </div>
+      </header>
+      <main class="vocab-main">
+        <p id="vocab-status" class="status" hidden></p>
+        <div id="vocab-empty" class="empty" hidden>还没有收录内容。在阅读中点击单词或拖选翻译，确认义项后即可收录到个人词典。</div>
+        <div id="vocab-list" class="vocab-list"></div>
+      </main>
     </section>
   </div>
   <script type="module" src="/app.js"></script>

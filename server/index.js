@@ -37,6 +37,16 @@ import {
   WORD_NOTE_ID_PATTERN,
   MAX_WORD_NOTE_TEXT_LENGTH,
 } from './word-notes.js';
+import {
+  VocabularyStore,
+  MockDictionary,
+  assetIdentity,
+  readingLocation,
+  MAX_VOCAB_SENTENCE_LENGTH,
+  MAX_VOCAB_EXPRESSION_LENGTH,
+  MAX_VOCAB_FORM_LENGTH,
+  MAX_VOCAB_EVENTS,
+} from './vocabulary.js';
 import { buildBundle, inspectBundle, applyBundleImport, BundleError } from './bundle.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -109,6 +119,10 @@ const config = {
   minimaxTimeoutMs: Number(
     parseArg(process.argv, '--minimax-timeout-ms') ?? process.env.READEVA_MINIMAX_TIMEOUT_MS ?? 120_000,
   ),
+  // 个人词典 LLM 上游地址（Issue #85）：默认与翻译共用同一 MiniMax 接口与密钥；
+  // 可单独覆盖（测试把词汇发现的 LLM 调用与翻译调用隔离到不同 mock）。
+  vocabularyLlmBaseUrl:
+    parseArg(process.argv, '--vocabulary-llm-url') ?? process.env.READEVA_VOCABULARY_LLM_BASE_URL ?? null,
 };
 
 if (!Number.isFinite(config.port) || config.port < 0 || config.port > 65535) {
@@ -129,6 +143,10 @@ const doclingAdapter = config.doclingUrl
 const translationStore = new TranslationStore(config.dataDir);
 // 保存产物存储（Issue #56）：先于解析任务管理器构造（替换成功后同样需清除旧绑定产物）。
 const wordNoteStore = new WordNoteStore(config.dataDir);
+// 个人词典存储与模拟来源词典（Issue #85）：资产身份独立于文档与 parseId；
+// mock 词典缺失/损坏属部署错误，启动即失败（fail-fast）。
+const vocabularyStore = new VocabularyStore(config.dataDir);
+const vocabularyDictionary = new MockDictionary(path.join(__dirname, 'mock-dictionary.json'));
 const parseTasks = doclingAdapter
   ? new ParseTaskManager({
       store: parseStore,
@@ -146,6 +164,13 @@ const parseTasks = doclingAdapter
 const minimaxTranslator = new MiniMaxTranslator({
   apiKey: config.minimaxApiKey,
   baseUrl: config.minimaxBaseUrl,
+  timeoutMs: config.minimaxTimeoutMs,
+});
+// 个人词典词汇发现适配层（Issue #85）：与翻译同一密钥，默认同一上游地址；
+// 覆盖地址时与翻译调用隔离（测试用）。
+const vocabularyTranslator = new MiniMaxTranslator({
+  apiKey: config.minimaxApiKey,
+  baseUrl: config.vocabularyLlmBaseUrl ?? config.minimaxBaseUrl,
   timeoutMs: config.minimaxTimeoutMs,
 });
 const app = express();
@@ -1358,6 +1383,622 @@ app.delete('/api/documents/:id/pages/:page/word-notes/:noteId', async (req, res,
       return res.status(404).json({ error: 'word note not found' });
     }
     res.json({ deleted: true, note: outcome.removed });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/* ---------------- 个人词典：统一资产模型（Issue #85） ---------------- */
+
+const VOCABULARY_SOURCE = vocabularyDictionary.source;
+
+/**
+ * 阅读上下文校验（collect/candidates 共用）：返回归一化的 reading 对象或带
+ * status/error 的拒绝原因。校验先于任何落盘（CODING_STANDARDS §3）。
+ */
+function validateVocabularyReading(raw, doc) {
+  const reading = raw ?? {};
+  const documentId = typeof reading.documentId === 'string' ? reading.documentId.trim() : '';
+  if (!documentId) return { error: 'reading.documentId is required', status: 400 };
+  if (!doc || documentId !== doc.id) return { error: 'document not found', status: 404 };
+  const page = Number(reading.page);
+  if (!Number.isInteger(page) || page < 1 || page > doc.pageCount) {
+    return { error: `reading.page must be an integer in [1, ${doc.pageCount}]`, status: 400 };
+  }
+  const parseId = typeof reading.parseId === 'string' ? reading.parseId.trim() : '';
+  if (!parseId) return { error: 'reading.parseId is required', status: 400 };
+  const anchorUnitId = typeof reading.anchorUnitId === 'string' ? reading.anchorUnitId.trim() : '';
+  if (!WORD_NOTE_ID_PART_PATTERN.test(anchorUnitId)) {
+    return { error: 'reading.anchorUnitId is required', status: 400 };
+  }
+  const sourceRanges = validateWordNoteSourceRanges(reading.sourceRanges);
+  if (sourceRanges === null) return { error: 'reading.sourceRanges is invalid', status: 400 };
+  return { reading: { documentId, page, parseId, anchorUnitId, sourceRanges } };
+}
+
+/**
+ * 解析当前页解析记录并校验 parseId 一致（词汇阅读上下文与页解析绑定：
+ * 与译文/产物请求同语义 409）。
+ */
+function resolveVocabularyPageParse(doc, reading) {
+  const current = parseStore.getRecord(doc.id, reading.page);
+  if (!current || current.status !== 'succeeded') {
+    return { error: 'page parse is not available', status: 409, parseId: current?.parseId ?? null };
+  }
+  if (current.parseId !== reading.parseId) {
+    return { error: 'page parse has been replaced', status: 409, parseId: current.parseId };
+  }
+  return { parse: current };
+}
+
+/** 可选原句内偏移校验：formStart/formEnd 成对出现、非负且不超出原句长度。 */
+function validateFormOffsets(body, sentenceLength) {
+  const hasStart = body.formStart !== undefined && body.formStart !== null;
+  const hasEnd = body.formEnd !== undefined && body.formEnd !== null;
+  if (!hasStart && !hasEnd) return { offsets: null };
+  if (!hasStart || !hasEnd) return { error: 'formStart and formEnd must be provided together', status: 400 };
+  const start = Number(body.formStart);
+  const end = Number(body.formEnd);
+  if (
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    start > end ||
+    end > sentenceLength
+  ) {
+    return { error: 'formStart/formEnd must be valid offsets within the sentence', status: 400 };
+  }
+  return { offsets: { formStart: start, formEnd: end } };
+}
+
+/**
+ * 收录核心（collect 与候选绑定共用）：解析义项引用 → 身份去重复用资产 →
+ * 追加阅读记录（重试幂等）。调用方已完成请求级校验；文档串行临界区内复核
+ * 文档存在与 parseId 一致（CODING_STANDARDS §4）。
+ */
+async function collectSense({
+  senseRef,
+  sentence,
+  form,
+  offsets,
+  reading,
+  viaRecommended,
+  documentName,
+  operationId,
+  recommendationId,
+}) {
+  const resolved = vocabularyDictionary.resolveSense(senseRef.sourceId, senseRef.entryId, senseRef.senseId);
+  if (!resolved) {
+    return { rejected: true, status: 400, error: 'vocabulary sense reference does not exist' };
+  }
+  const outcome = await library.withDocLock(reading.documentId, async () => {
+    if (!library.getDocument(reading.documentId)) {
+      return { rejected: true, status: 404, error: 'document not found' };
+    }
+    const latest = parseStore.getRecord(reading.documentId, reading.page);
+    if (!latest || latest.status !== 'succeeded' || latest.parseId !== reading.parseId) {
+      return {
+        rejected: true,
+        status: 409,
+        error:
+          latest && latest.status === 'succeeded'
+            ? 'page parse has been replaced'
+            : 'page parse is not available',
+        parseId: latest?.parseId ?? null,
+      };
+    }
+    const now = new Date().toISOString();
+    const identity = assetIdentity(senseRef.sourceId, senseRef.entryId, senseRef.senseId);
+    let asset = vocabularyStore.findAsset(identity);
+    const created = !asset;
+    if (!asset) {
+      asset = vocabularyStore.createAsset({
+        identity,
+        source: VOCABULARY_SOURCE,
+        entry: resolved.entry,
+        sense: resolved.sense,
+      });
+    }
+    const { duplicated } = vocabularyStore.appendReading(asset, {
+      operationId,
+      sentence,
+      form: form ?? null,
+      formStart: offsets?.formStart ?? null,
+      formEnd: offsets?.formEnd ?? null,
+      documentId: reading.documentId,
+      documentName,
+      page: reading.page,
+      parseId: reading.parseId,
+      anchorUnitId: reading.anchorUnitId,
+      sourceRanges: reading.sourceRanges,
+      capturedAt: now,
+    });
+    if (!duplicated) vocabularyStore.linkRecommendation(recommendationId, { assetId: asset.id });
+    if (!duplicated)
+      await vocabularyStore.recordEvent({
+        type: 'collected',
+        assetId: asset.id,
+        detail: {
+          headword: asset.headword,
+          senseId: asset.senseId,
+          viaRecommended: viaRecommended === true,
+          documentId: reading.documentId,
+          page: reading.page,
+        },
+      });
+    return { asset, created, readingDuplicated: duplicated };
+  });
+  return outcome;
+}
+
+// 收录（Issue #85）：用户确认义项后写入学习资产。
+// - 201 新资产落盘；200 复用已有资产（同义项再次收录）；阅读记录按语境身份去重
+//   （网络重试幂等）；非法模型引用 400 零写入；404 未知文档；409 parseId 不一致。
+app.post('/api/vocabulary/collect', async (req, res, next) => {
+  try {
+    const body = req.body ?? {};
+    if (
+      body.operationId !== undefined &&
+      (typeof body.operationId !== 'string' || !body.operationId.trim() || body.operationId.length > 128)
+    )
+      return res.status(400).json({ error: 'operationId is invalid' });
+    const senseRef = body.senseRef ?? {};
+    if (
+      typeof senseRef.sourceId !== 'string' ||
+      !senseRef.sourceId.trim() ||
+      typeof senseRef.entryId !== 'string' ||
+      !senseRef.entryId.trim() ||
+      typeof senseRef.senseId !== 'string' ||
+      !senseRef.senseId.trim()
+    ) {
+      return res.status(400).json({ error: 'senseRef.sourceId/entryId/senseId are required' });
+    }
+    const sentence = typeof body.sentence === 'string' ? body.sentence.trim() : '';
+    if (!sentence) return res.status(400).json({ error: 'sentence is required' });
+    if (sentence.length > MAX_VOCAB_SENTENCE_LENGTH) {
+      return res.status(400).json({ error: `sentence exceeds ${MAX_VOCAB_SENTENCE_LENGTH} characters` });
+    }
+    const form =
+      typeof body.form === 'string' && body.form.trim()
+        ? body.form.trim().slice(0, MAX_VOCAB_FORM_LENGTH)
+        : null;
+    const offsets = validateFormOffsets(body, sentence.length);
+    if (offsets.error) return res.status(offsets.status).json({ error: offsets.error });
+    const doc = library.getDocument(
+      typeof body.reading?.documentId === 'string' ? body.reading.documentId : '',
+    );
+    const readingCheck = validateVocabularyReading(body.reading, doc);
+    if (readingCheck.error) return res.status(readingCheck.status).json({ error: readingCheck.error });
+    const parseCheck = resolveVocabularyPageParse(doc, readingCheck.reading);
+    if (parseCheck.error) {
+      return res
+        .status(parseCheck.status)
+        .json({ error: parseCheck.error, parseId: parseCheck.parseId ?? null });
+    }
+    const outcome = await collectSense({
+      senseRef,
+      sentence,
+      form,
+      offsets: offsets.offsets,
+      reading: readingCheck.reading,
+      viaRecommended: body.viaRecommended === true,
+      documentName: doc.name,
+      operationId: body.operationId,
+      recommendationId: body.recommendationId,
+    });
+    if (outcome.rejected) {
+      return res.status(outcome.status).json({ error: outcome.error, parseId: outcome.parseId ?? null });
+    }
+    res.status(outcome.created ? 201 : 200).json({
+      created: outcome.created,
+      readingDuplicated: outcome.readingDuplicated,
+      asset: outcome.asset,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 保留待匹配候选（Issue #85）：尚未找到词典依据、由用户主动保留的表达及语境。
+// 候选有自身身份（归一化表达文本）；同一表达再次保留复用候选并追加阅读记录
+//（重试幂等）；取得词典依据并选定义项后经 bind 转正为资产。
+app.post('/api/vocabulary/candidates', async (req, res, next) => {
+  try {
+    const body = req.body ?? {};
+    if (
+      body.operationId !== undefined &&
+      (typeof body.operationId !== 'string' || !body.operationId.trim() || body.operationId.length > 128)
+    )
+      return res.status(400).json({ error: 'operationId is invalid' });
+    const expression = typeof body.expression === 'string' ? body.expression.trim() : '';
+    if (!expression) return res.status(400).json({ error: 'expression is required' });
+    if (expression.length > MAX_VOCAB_EXPRESSION_LENGTH) {
+      return res.status(400).json({ error: `expression exceeds ${MAX_VOCAB_EXPRESSION_LENGTH} characters` });
+    }
+    const expressionKey = normalizeLookupKey(expression);
+    if (!expressionKey) return res.status(400).json({ error: 'expression is required' });
+    const sentence = typeof body.sentence === 'string' ? body.sentence.trim() : '';
+    if (!sentence) return res.status(400).json({ error: 'sentence is required' });
+    if (sentence.length > MAX_VOCAB_SENTENCE_LENGTH) {
+      return res.status(400).json({ error: `sentence exceeds ${MAX_VOCAB_SENTENCE_LENGTH} characters` });
+    }
+    const doc = library.getDocument(
+      typeof body.reading?.documentId === 'string' ? body.reading.documentId : '',
+    );
+    const readingCheck = validateVocabularyReading(body.reading, doc);
+    if (readingCheck.error) return res.status(readingCheck.status).json({ error: readingCheck.error });
+    const parseCheck = resolveVocabularyPageParse(doc, readingCheck.reading);
+    if (parseCheck.error) {
+      return res
+        .status(parseCheck.status)
+        .json({ error: parseCheck.error, parseId: parseCheck.parseId ?? null });
+    }
+    const outcome = await library.withDocLock(readingCheck.reading.documentId, async () => {
+      if (!library.getDocument(readingCheck.reading.documentId)) {
+        return { rejected: true, status: 404, error: 'document not found' };
+      }
+      const latest = parseStore.getRecord(readingCheck.reading.documentId, readingCheck.reading.page);
+      if (!latest || latest.status !== 'succeeded' || latest.parseId !== readingCheck.reading.parseId) {
+        return { rejected: true, status: 409, error: 'page parse has been replaced' };
+      }
+      const now = new Date().toISOString();
+      const readingSnapshot = {
+        operationId: body.operationId,
+        sentence,
+        form: typeof body.form === 'string' ? body.form.trim().slice(0, MAX_VOCAB_FORM_LENGTH) || null : null,
+        formStart: null,
+        formEnd: null,
+        documentId: readingCheck.reading.documentId,
+        documentName: doc.name,
+        page: readingCheck.reading.page,
+        parseId: readingCheck.reading.parseId,
+        anchorUnitId: readingCheck.reading.anchorUnitId,
+        sourceRanges: readingCheck.reading.sourceRanges,
+        capturedAt: now,
+      };
+      let candidate = vocabularyStore.findCandidateByKey(expressionKey, readingSnapshot);
+      const created = !candidate;
+      if (!candidate) candidate = vocabularyStore.createCandidate({ expression, expressionKey });
+      const { duplicated } = vocabularyStore.appendReading(candidate, readingSnapshot);
+      if (!duplicated)
+        vocabularyStore.linkRecommendation(body.recommendationId, { candidateId: candidate.id });
+      if (!duplicated)
+        await vocabularyStore.recordEvent({
+          type: 'candidate-kept',
+          candidateId: candidate.id,
+          detail: {
+            expression,
+            documentId: readingCheck.reading.documentId,
+            page: readingCheck.reading.page,
+          },
+        });
+      return { candidate, created, readingDuplicated: duplicated };
+    });
+    if (outcome.rejected) {
+      return res.status(outcome.status).json({ error: outcome.error });
+    }
+    res.status(outcome.created ? 201 : 200).json({
+      created: outcome.created,
+      readingDuplicated: outcome.readingDuplicated,
+      candidate: outcome.candidate,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 候选列表（status = all | pending | bound；默认 all；按最近收录排序）。
+app.get('/api/vocabulary/candidates', (req, res) => {
+  const status = ['all', 'pending', 'bound'].includes(req.query.status) ? req.query.status : 'all';
+  res.json({ source: VOCABULARY_SOURCE, candidates: vocabularyStore.listCandidates({ status }) });
+});
+
+// 候选绑定转正（Issue #85）：取得词典依据并选定义项后，绑定正式资产并保留原
+// 阅读语境（候选阅读记录迁移到资产，按阅读身份去重）；候选保留 bound 状态与
+// 资产引用可追溯。
+app.post('/api/vocabulary/candidates/:id/bind', async (req, res, next) => {
+  try {
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const candidate = vocabularyStore.getCandidate(id);
+    if (!candidate) return res.status(404).json({ error: 'candidate not found' });
+    if (candidate.status !== 'pending') {
+      return res
+        .status(409)
+        .json({ error: 'candidate is already bound', boundAssetId: candidate.boundAssetId });
+    }
+    const body = req.body ?? {};
+    if (
+      body.operationId !== undefined &&
+      (typeof body.operationId !== 'string' || !body.operationId.trim() || body.operationId.length > 128)
+    )
+      return res.status(400).json({ error: 'operationId is invalid' });
+    const senseRef = body.senseRef ?? {};
+    if (
+      typeof senseRef.sourceId !== 'string' ||
+      !senseRef.sourceId.trim() ||
+      typeof senseRef.entryId !== 'string' ||
+      !senseRef.entryId.trim() ||
+      typeof senseRef.senseId !== 'string' ||
+      !senseRef.senseId.trim()
+    ) {
+      return res.status(400).json({ error: 'senseRef.sourceId/entryId/senseId are required' });
+    }
+    // 绑定写入按文档串行（迁移的阅读记录与删除标记互斥）：候选可能跨文档，取
+    // 最近阅读出处文档作为串行域。
+    const lastReading = candidate.readings[candidate.readings.length - 1] ?? null;
+    const lockDocId = lastReading?.documentId ?? null;
+    const outcome = await library.withDocLock(lockDocId ?? '__none__', async () => {
+      const latestCandidate = vocabularyStore.getCandidate(id);
+      if (!latestCandidate || latestCandidate.status !== 'pending') {
+        return { rejected: true, status: 409, error: 'candidate is already bound' };
+      }
+      const resolved = vocabularyDictionary.resolveSense(
+        senseRef.sourceId,
+        senseRef.entryId,
+        senseRef.senseId,
+      );
+      if (!resolved) {
+        return { rejected: true, status: 400, error: 'vocabulary sense reference does not exist' };
+      }
+      const now = new Date().toISOString();
+      const identity = assetIdentity(senseRef.sourceId, senseRef.entryId, senseRef.senseId);
+      let asset = vocabularyStore.findAsset(identity);
+      const created = !asset;
+      if (!asset) {
+        asset = vocabularyStore.createAsset({
+          identity,
+          source: VOCABULARY_SOURCE,
+          entry: resolved.entry,
+          sense: resolved.sense,
+        });
+      }
+      // 原阅读语境迁移到资产（按阅读身份去重：已在资产的记录不重复）。
+      for (const reading of latestCandidate.readings) {
+        const exists = asset.readings.some((item) => item.id === reading.id);
+        if (!exists) {
+          asset.readings.push(reading);
+        }
+      }
+      asset.updatedAt = now;
+      vocabularyStore.bindCandidate(latestCandidate, asset.id);
+      await vocabularyStore.recordEvent({
+        type: 'candidate-bound',
+        candidateId: latestCandidate.id,
+        assetId: asset.id,
+        detail: { headword: asset.headword, senseId: asset.senseId, expression: latestCandidate.expression },
+      });
+      return { asset, created, candidate: latestCandidate };
+    });
+    if (outcome.rejected) {
+      return res.status(outcome.status).json({ error: outcome.error });
+    }
+    res.json({ created: outcome.created, asset: outcome.asset, candidate: outcome.candidate });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 删除候选（不修改来源词典；与删除资产同语义）。
+app.delete('/api/vocabulary/candidates/:id', async (req, res, next) => {
+  try {
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const candidate = vocabularyStore.getCandidate(id);
+    if (!candidate) return res.status(404).json({ error: 'candidate not found' });
+    vocabularyStore.deleteCandidate(id);
+    await vocabularyStore.recordEvent({
+      type: 'candidate-deleted',
+      candidateId: id,
+      detail: { expression: candidate.expression, status: candidate.status },
+    });
+    res.json({ deleted: true, id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 个人词典服务信息（不含密钥/上游地址）：LLM 可用性 + 模拟来源词典元数据。
+app.get('/api/vocabulary/service', (req, res) => {
+  res.json({
+    configured: vocabularyTranslator.configured,
+    model: MINIMAX_MODEL,
+    source: VOCABULARY_SOURCE,
+  });
+});
+
+// 两阶段词汇发现（Issue #85）：LLM 发现表达 → 程序查询 mock 词典候选义项 →
+// LLM 只选择候选义项或返回无法匹配 → 程序严格校验引用是否真实存在。
+// 引用存在不等于语义选择正确（用户可改选）；响应携带已收录资产 id 供界面展示
+// 收录状态。LLM 未配置 503；故障/异常结构化返回 502（不伪造词典依据）；
+// 词典未命中不是错误（item.status = not-in-dictionary）。
+app.post('/api/vocabulary/discover', async (req, res, next) => {
+  try {
+    const body = req.body ?? {};
+    const mode = body.mode === 'lookup' || body.mode === 'selection' ? body.mode : null;
+    if (!mode) return res.status(400).json({ error: 'mode must be "lookup" or "selection"' });
+    const seed = typeof body.seed === 'string' ? body.seed.trim().slice(0, MAX_WORD_CONTEXT_LENGTH) : '';
+    const context =
+      typeof body.context === 'string' ? body.context.trim().slice(0, MAX_WORD_CONTEXT_LENGTH) : '';
+    if (!seed) return res.status(400).json({ error: 'seed is required' });
+    if (!context) return res.status(400).json({ error: 'context is required' });
+    // 文档上下文可选（个人词典页候选匹配无解析上下文）；提供时三者必须同时有效
+    // 且针对当前页解析（与译文/产物请求同语义 409）。
+    const hasDocContext =
+      body.documentId !== undefined || body.page !== undefined || body.parseId !== undefined;
+    if (hasDocContext) {
+      const documentId = typeof body.documentId === 'string' ? body.documentId.trim() : '';
+      const page = Number(body.page);
+      const parseId = typeof body.parseId === 'string' ? body.parseId.trim() : '';
+      if (!documentId || !Number.isInteger(page) || page < 1 || !parseId) {
+        return res.status(400).json({ error: 'documentId, page and parseId must be provided together' });
+      }
+      const doc = library.getDocument(documentId);
+      if (!doc) return res.status(404).json({ error: 'document not found' });
+      if (page > doc.pageCount) {
+        return res.status(400).json({ error: `page must be an integer in [1, ${doc.pageCount}]` });
+      }
+      parseTasks?.touch(documentId);
+      const parseCheck = resolveVocabularyPageParse(doc, { documentId, page, parseId });
+      if (parseCheck.error) {
+        return res
+          .status(parseCheck.status)
+          .json({ error: parseCheck.error, parseId: parseCheck.parseId ?? null });
+      }
+    }
+    if (!vocabularyTranslator.configured) {
+      return res.status(503).json({ error: 'translation service not configured' });
+    }
+
+    // 阶段一：LLM 发现表达（只负责发现；候选义项由程序查询来源词典提供）。
+    let discovered;
+    try {
+      discovered = await vocabularyTranslator.discoverExpressions({ seed, context });
+    } catch (err) {
+      if (!(err instanceof MinimaxServiceError)) throw err;
+      return res.status(502).json({ error: `expression discovery failed: ${err.message}` });
+    }
+
+    // 程序查询 mock 词典（归一化去重；未命中不是错误，不伪造词典依据）。
+    const seen = new Set();
+    const items = [];
+    const matchedItems = [];
+    for (const found of discovered.expressions) {
+      const key = normalizeLookupKey(found.expression);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const hit = vocabularyDictionary.lookup(found.expression);
+      if (!hit) {
+        items.push({
+          expression: found.expression,
+          form: found.form,
+          matched: false,
+          status: 'not-in-dictionary',
+          recommendedSenseId: null,
+          matchedSense: null,
+          collectedAssetId: null,
+        });
+        continue;
+      }
+      const item = {
+        expression: hit.entry.headword,
+        form: found.form,
+        matched: true,
+        status: 'no-sense-match',
+        entry: {
+          entryId: hit.entry.entryId,
+          headword: hit.entry.headword,
+          type: hit.entry.type ?? null,
+          senses: hit.entry.senses,
+        },
+        recommendedSenseId: null,
+        matchedSense: null,
+        collectedAssetId: null,
+      };
+      items.push(item);
+      matchedItems.push(item);
+    }
+
+    // 阶段二：LLM 从候选义项中选择（或无法匹配）；程序严格校验引用。
+    if (matchedItems.length > 0) {
+      let selection;
+      try {
+        selection = await vocabularyTranslator.selectSenses({
+          context,
+          candidates: matchedItems.map((item) => ({
+            expression: item.expression,
+            senses: item.entry.senses.map((s) => ({ senseId: s.senseId, definition: s.definition ?? '' })),
+          })),
+        });
+      } catch (err) {
+        if (!(err instanceof MinimaxServiceError)) throw err;
+        return res.status(502).json({ error: `sense selection failed: ${err.message}` });
+      }
+      for (const item of matchedItems) {
+        const pick = selection.selections.find((s) => s.expression === item.expression) ?? null;
+        const senseId = pick?.senseId ?? null;
+        const valid = senseId ? item.entry.senses.some((s) => s.senseId === senseId) : false;
+        if (valid) {
+          item.recommendedSenseId = senseId;
+          item.status = 'matched';
+          item.matchedSense = item.entry.senses.find((s) => s.senseId === senseId);
+          const identity = assetIdentity(VOCABULARY_SOURCE.id, item.entry.entryId, senseId);
+          item.collectedAssetId = vocabularyStore.findAsset(identity)?.id ?? null;
+        }
+      }
+    }
+
+    // 行为记录：实际发生的主动查询（已匹配行为在收录时另记关联资产）。
+    await vocabularyStore.recordEvent({
+      type: 'discover',
+      detail: {
+        mode,
+        seed: seed.slice(0, 80),
+        itemCount: items.length,
+        matchedCount: items.filter((item) => item.status === 'matched').length,
+      },
+    });
+    res.json({ source: VOCABULARY_SOURCE, model: MINIMAX_MODEL, items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 阅读器确认推荐实际展示后记录，不将未展示的模型响应视为展示。
+app.post('/api/vocabulary/events/shown', async (req, res, next) => {
+  try {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    for (const item of items.slice(0, 3)) {
+      if (typeof item?.expression !== 'string' || !item.expression.trim()) continue;
+      const asset = typeof item.assetId === 'string' ? vocabularyStore.getAsset(item.assetId) : null;
+      await vocabularyStore.recordEvent({
+        type: 'recommendation-shown',
+        id: typeof item.id === 'string' && /^[0-9a-f-]{36}$/i.test(item.id) ? item.id : undefined,
+        assetId: asset?.id ?? null,
+        detail: { expression: item.expression.slice(0, MAX_VOCAB_EXPRESSION_LENGTH) },
+      });
+    }
+    res.json({ recorded: true });
+  } catch (err) {
+    next(err);
+  }
+});
+// 行为记录列表（最近优先；limit 默认 50，供后续阶段评估推荐必要性）。
+app.get('/api/vocabulary/events', (req, res) => {
+  const limitRaw = Number(req.query.limit);
+  const limit = Number.isInteger(limitRaw) && limitRaw > 0 && limitRaw <= MAX_VOCAB_EVENTS ? limitRaw : 50;
+  res.json({ events: vocabularyStore.recentEvents(limit) });
+});
+
+// 资产列表（搜索 q：词条/释义/翻译/原句；按最近收录排序）。
+app.get('/api/vocabulary/assets', (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q : '';
+  res.json({ source: VOCABULARY_SOURCE, assets: vocabularyStore.listAssets({ q }) });
+});
+
+// 资产详情：完整义项快照 + 全部阅读记录（含逐条定位有效性）+ 关联行为记录。
+app.get('/api/vocabulary/assets/:id', (req, res) => {
+  const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+  const asset = vocabularyStore.getAsset(id);
+  if (!asset) return res.status(404).json({ error: 'asset not found' });
+  const readings = asset.readings.map((reading) => ({
+    ...reading,
+    location: readingLocation(reading, { library, parseStore }),
+  }));
+  res.json({ asset: { ...asset, readings }, events: vocabularyStore.eventsFor({ assetId: asset.id }) });
+});
+
+// 删除收录项（用户主动，不修改来源词典或原文旁的已保存成果）：
+app.delete('/api/vocabulary/assets/:id', async (req, res, next) => {
+  try {
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const asset = vocabularyStore.getAsset(id);
+    if (!asset) return res.status(404).json({ error: 'asset not found' });
+    vocabularyStore.deleteAsset(id);
+    await vocabularyStore.recordEvent({
+      type: 'asset-deleted',
+      assetId: id,
+      detail: { headword: asset.headword },
+    });
+    res.json({ deleted: true, id });
   } catch (err) {
     next(err);
   }

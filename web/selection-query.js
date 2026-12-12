@@ -3,6 +3,10 @@ import {
   requestSelectionPreview,
   requestWordLookup,
   requestSaveWordNote,
+  requestVocabularyDiscover,
+  requestVocabularyCollect,
+  requestKeepCandidate,
+  recordVocabularyShown,
 } from './api.js';
 import {
   DEFAULT_TARGET_LANGUAGE,
@@ -61,6 +65,14 @@ const POS_LABELS = {
 
 /** 无归因信息时的静态页脚文案（词典未准备/查询失败时降级到它）。 */
 const STATIC_ATTRIBUTION_TEXT = '释义来自本地 ECDICT 词典（MIT License）· 离线查询';
+
+/** 词条/表达类型 → 展示文案（Issue #85 个人词典 mock 词典 expressionType）。 */
+const EXPRESSION_TYPE_LABELS = {
+  word: '单词',
+  'phrasal-verb': '短语动词',
+  collocation: '固定搭配',
+  idiom: '习语',
+};
 
 function formatPos(raw) {
   if (!raw || !/^[a-z0-9]+:/i.test(raw)) return null;
@@ -147,6 +159,7 @@ export class SelectionQuery {
       status: popover.querySelector('#qp-status'),
       retry: popover.querySelector('#qp-retry'),
       result: popover.querySelector('#qp-result'),
+      vocab: popover.querySelector('#qp-vocab'),
       footer: popover.querySelector('#qp-footer'),
       save: popover.querySelector('#qp-save'),
       saveStatus: popover.querySelector('#qp-save-status'),
@@ -161,6 +174,8 @@ export class SelectionQuery {
     this.current = null;
     /** 会话缓存（当前文档本次打开期间有效）：cacheKey → 成功响应载荷。 */
     this.cache = new Map();
+    /** 词汇发现会话缓存（Issue #85）：vocabCacheKey → 成功发现载荷。 */
+    this.vocabCache = new Map();
     /** 引擎模型名（影响 LLM 结果的配置，参与缓存键）。 */
     this.modelName = null;
     this.onQuery = this.onQuery.bind(this);
@@ -189,6 +204,7 @@ export class SelectionQuery {
   reset() {
     // 文档关闭/重开：临时查询缓存结束生命周期。
     this.cache.clear();
+    this.vocabCache.clear();
     this.invalidate();
     this.docId = null;
     this.page = null;
@@ -245,7 +261,7 @@ export class SelectionQuery {
   }
 
   onContentScroll() {
-    if (this.open) this.close();
+    if (this.open && performance.now() >= (this.suppressScrollUntil ?? 0)) this.close();
   }
 
   /** 关闭浮层并清除选中高亮（经清除事件通知选择引擎）。 */
@@ -282,6 +298,12 @@ export class SelectionQuery {
     this.current = descriptor;
     this.renderLoading(descriptor);
     this.position(descriptor.rect);
+    // 个人词典词汇发现（Issue #85）与主查询并行：独立请求、独立缓存与降级，
+    // 词汇发现失败不影响主查询（错误隔离）。
+    this.ensureModel().then(() => {
+      if (token !== this.token) return;
+      this.runVocabDiscovery(descriptor, token);
+    });
     await this.ensureModel();
     if (token !== this.token) return;
     const key = this.cacheKey(descriptor);
@@ -362,8 +384,16 @@ export class SelectionQuery {
   /** 靠近释放位置（默认下方，放不下移上方），水平/垂直钳制在可视区域内。 */
   position(rect) {
     if (!rect) return;
+    const body = this.popover.querySelector('#qp-body');
+    if (body) body.style.maxHeight = '';
     const width = this.popover.offsetWidth;
-    const height = this.popover.offsetHeight;
+    let height = this.popover.offsetHeight;
+    const below = window.innerHeight - POPOVER_MARGIN_PX - rect.bottom - 6;
+    if (body && height > below && below >= 160) {
+      const chrome = height - body.offsetHeight;
+      body.style.maxHeight = `${Math.max(80, below - chrome)}px`;
+      height = this.popover.offsetHeight;
+    }
     const centerX = (rect.left + rect.right) / 2;
     let left = centerX - width / 2;
     left = Math.min(Math.max(left, POPOVER_MARGIN_PX), window.innerWidth - width - POPOVER_MARGIN_PX);
@@ -412,6 +442,7 @@ export class SelectionQuery {
     this.el.footer.replaceChildren();
     this.el.footer.hidden = true;
     this.renderSaveAction(null);
+    this.renderVocabLoading(descriptor);
     this.position(descriptor.rect);
   }
 
@@ -553,6 +584,7 @@ export class SelectionQuery {
       const response = await requestSaveWordNote(this.docId, this.page, body);
       const note = response?.note;
       if (note?.id) {
+        if (response.duplicated === true) this.suppressScrollUntil = performance.now() + 300;
         // 产物层据事件就地挂载/定位（跨面板零耦合：DOM CustomEvent）。
         this.panel.dispatchEvent(
           new CustomEvent(WORD_NOTE_SAVED_EVENT, {
@@ -727,5 +759,416 @@ export class SelectionQuery {
       footer.append(sources);
     }
     footer.hidden = false;
+  }
+
+  /* ---------------- 个人词典：词汇发现与收录（Issue #85） ---------------- */
+
+  /** 词汇发现缓存键：模式 + 种子 + 语境 + 解析身份 + 引擎模型。 */
+  vocabCacheKey(descriptor) {
+    return [
+      'vd1',
+      descriptor.kind === 'lookup' ? 'lookup' : 'selection',
+      descriptor.kind === 'lookup' ? descriptor.word : descriptor.text,
+      descriptor.kind === 'lookup' ? descriptor.context : descriptor.text,
+      this.parseId ?? '',
+      this.modelName ?? 'unknown',
+    ].join('\u0000');
+  }
+
+  /** 词汇发现的种子与语境：查词 = 词 + 所在句子；拖选 = 选文 + 选文。 */
+  vocabSeedOf(descriptor) {
+    if (descriptor.kind === 'lookup') {
+      return { seed: descriptor.word, context: descriptor.context };
+    }
+    return { seed: descriptor.text, context: descriptor.text };
+  }
+
+  /** 词汇区加载态（清空旧内容；上下文缺失时隐藏词汇区）。 */
+  renderVocabLoading(descriptor) {
+    const vocab = this.el.vocab;
+    if (!vocab) return;
+    const { context } = this.vocabSeedOf(descriptor);
+    if (!context || !context.trim()) {
+      vocab.hidden = true;
+      vocab.replaceChildren();
+      return;
+    }
+    vocab.hidden = false;
+    vocab.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'qp-vocab-head';
+    const title = document.createElement('span');
+    title.className = 'qp-vocab-title';
+    title.textContent = '个人词典';
+    head.append(title);
+    const loading = document.createElement('p');
+    loading.className = 'vocab-loading';
+    loading.textContent = '词典发现中…';
+    vocab.append(head, loading);
+  }
+
+  /**
+   * 发起词汇发现（与主查询并行、独立降级）：成功缓存并渲染；失败仅在词汇区
+   * 展示错误与保留候选入口（保留候选不需要 LLM）。迟到响应以令牌隔离。
+   */
+  async runVocabDiscovery(descriptor, token) {
+    const vocab = this.el.vocab;
+    if (!vocab || !this.open || token !== this.token) return;
+    const { seed, context } = this.vocabSeedOf(descriptor);
+    if (!seed?.trim() || !context?.trim()) return;
+    const key = this.vocabCacheKey(descriptor);
+    const cached = this.vocabCache.get(key);
+    if (cached) {
+      this.renderVocab(descriptor, cached);
+      return;
+    }
+    let payload;
+    try {
+      payload = await requestVocabularyDiscover({
+        mode: descriptor.kind === 'lookup' ? 'lookup' : 'selection',
+        seed,
+        context,
+        documentId: this.docId,
+        page: this.page,
+        parseId: this.parseId,
+      });
+    } catch (err) {
+      if (token !== this.token || !this.open) return;
+      this.renderVocabError(descriptor, err);
+      return;
+    }
+    if (token !== this.token || !this.open) return;
+    this.vocabCache.set(key, payload);
+    this.renderVocab(descriptor, payload);
+  }
+
+  /** 词汇区错误态：清晰反馈（未配置/故障/解析失效），不伪造词典依据。 */
+  renderVocabError(descriptor, err) {
+    const vocab = this.el.vocab;
+    if (!vocab) return;
+    this.renderVocabLoading(descriptor);
+    const error = document.createElement('p');
+    error.className = 'vocab-error-text';
+    if (err?.status === 503) {
+      error.textContent = '词汇服务未配置：请在服务端设置 MINIMAX_API_KEY 后重启服务。';
+    } else if (err?.status === 409) {
+      error.textContent = '解析已更新，词汇发现已失效：请重新选择后重试。';
+    } else {
+      error.textContent = `词汇发现失败：${err?.message ?? '未知错误'}`;
+    }
+    const status = document.createElement('span');
+    status.className = 'vocab-keep-status';
+    status.hidden = true;
+    vocab.append(error, this.buildKeepButton(descriptor, { container: vocab }), status);
+    this.position(descriptor.rect);
+  }
+
+  /** 保留待匹配候选按钮（保留候选不需要 LLM；成功后禁用）。expression 为要保留的表达（默认用户的点击词/选文）。 */
+  buildKeepButton(descriptor, { container = null, expression = null, form = null, item = null } = {}) {
+    const keep = document.createElement('button');
+    keep.type = 'button';
+    keep.className = 'vocab-keep';
+    keep.textContent = '保留待匹配候选';
+    let operationId = null;
+    keep.addEventListener('click', async () => {
+      operationId ??= crypto.randomUUID();
+      keep.disabled = true;
+      const { seed, context } = this.vocabSeedOf(descriptor);
+      try {
+        if (item?.shownPromise) await item.shownPromise;
+        await requestKeepCandidate({
+          operationId,
+          recommendationId: item?.recommendationId,
+          expression: expression ?? seed,
+          sentence: context,
+          form: form && context.includes(form) ? form : seed,
+          reading: {
+            documentId: this.docId,
+            page: this.page,
+            parseId: this.parseId,
+            anchorUnitId: descriptor.anchorUnitId,
+            sourceRanges: descriptor.ranges.map((range) => ({
+              unitId: range.unitId,
+              textStart: range.textStart,
+              textEnd: range.textEnd,
+            })),
+          },
+        });
+        const status = container?.querySelector('.vocab-keep-status') ?? null;
+        if (status) {
+          status.textContent = '已保留待匹配候选';
+          status.hidden = false;
+        }
+        keep.textContent = '已保留 ✓';
+        keep.disabled = true;
+      } catch (keepErr) {
+        keep.disabled = false;
+        const status = container?.querySelector('.vocab-keep-status') ?? null;
+        if (status) {
+          status.textContent = `保留失败：${keepErr?.message ?? '未知错误'}`;
+          status.hidden = false;
+          status.classList.add('is-error');
+        }
+      }
+    });
+    return keep;
+  }
+
+  /**
+   * 渲染词汇发现结果（Issue #85）：模拟来源标注（mock 属性明确展示）；每个发现
+   * 的表达独立呈现状态——匹配（推荐义项 + 可改选其他义项 + 收录）、词典未命中
+   * （不伪造词典依据 + 可保留候选）、无法匹配（义项完整提供 + 可保留候选）。
+   * 已收录义项反馈收录状态；再次收录 = 保存本次语境（追加阅读记录）。
+   */
+  renderVocab(descriptor, payload) {
+    const vocab = this.el.vocab;
+    if (!vocab) return;
+    vocab.hidden = false;
+    vocab.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'qp-vocab-head';
+    const title = document.createElement('span');
+    title.className = 'qp-vocab-title';
+    title.textContent = '个人词典';
+    const sourceTag = document.createElement('span');
+    sourceTag.className = 'vocab-source-tag';
+    sourceTag.textContent = `模拟词典 · ${payload.source?.displayName ?? '模拟来源'}`;
+    if (payload.source?.notice) sourceTag.title = payload.source.notice;
+    head.append(title, sourceTag);
+    vocab.append(head);
+
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    if (items.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'vocab-missing-text';
+      empty.textContent = '未能识别可收录的表达。';
+      vocab.append(empty, this.buildKeepButton(descriptor, { container: vocab }));
+      const status = document.createElement('span');
+      status.className = 'vocab-keep-status';
+      status.hidden = true;
+      vocab.append(status);
+      this.position(descriptor.rect);
+      return;
+    }
+    for (const item of items) {
+      item.recommendationId = crypto.randomUUID();
+      vocab.append(this.buildVocabItem(descriptor, payload, item));
+    }
+    const shownPromise = recordVocabularyShown(
+      items.map((item) => ({
+        id: item.recommendationId,
+        expression: item.expression,
+        assetId: item.collectedAssetId,
+      })),
+    ).catch(() => {});
+    for (const item of items) item.shownPromise = shownPromise;
+    this.position(descriptor.rect);
+  }
+
+  buildVocabItem(descriptor, payload, item) {
+    const el = document.createElement('div');
+    el.className = 'vocab-item';
+    el.dataset.status = item.status;
+    el.dataset.expression = item.expression ?? '';
+
+    const head = document.createElement('div');
+    head.className = 'vocab-item-head';
+    const expression = document.createElement('span');
+    expression.className = 'vocab-expression';
+    expression.textContent = item.expression ?? '';
+    head.append(expression);
+    if (item.entry?.type) {
+      const typeTag = document.createElement('span');
+      typeTag.className = 'vocab-expression-type';
+      typeTag.textContent = EXPRESSION_TYPE_LABELS[item.entry.type] ?? item.entry.type;
+      head.append(typeTag);
+    }
+    if (item.status === 'not-in-dictionary') {
+      const missing = document.createElement('div');
+      missing.className = 'vocab-missing';
+      const text = document.createElement('p');
+      text.className = 'vocab-missing-text';
+      text.textContent = `模拟词典未收录「${item.expression ?? descriptor.word ?? ''}」。`;
+      missing.append(
+        text,
+        this.buildKeepButton(descriptor, {
+          container: missing,
+          expression: item.expression,
+          form: item.form,
+        }),
+      );
+      const keepStatus = document.createElement('span');
+      keepStatus.className = 'vocab-keep-status';
+      keepStatus.hidden = true;
+      missing.append(keepStatus);
+      el.append(head, missing);
+      return el;
+    }
+    if (item.status === 'no-sense-match') {
+      const nomatch = document.createElement('div');
+      nomatch.className = 'vocab-nomatch';
+      const text = document.createElement('p');
+      text.className = 'vocab-nomatch-text';
+      text.textContent = '无法确定语境义项：请从下列义项中改选，或保留待匹配候选。';
+      nomatch.append(text);
+      el.append(head, nomatch);
+      // 无法匹配：全部义项直接展开供改选。
+      this.appendSenseRows(el, descriptor, payload, item, { collapsed: false });
+      el.append(
+        this.buildKeepButton(descriptor, {
+          container: el,
+          expression: item.expression,
+          form: item.form,
+          item,
+        }),
+      );
+      const keepStatus = document.createElement('span');
+      keepStatus.className = 'vocab-keep-status';
+      keepStatus.hidden = true;
+      el.append(keepStatus);
+      return el;
+    }
+    // matched：默认展示推荐义项（简短原释义 + 来源 + 收录状态），其他义项可展开改选。
+    el.append(head);
+    this.appendSenseRows(el, descriptor, payload, item, { collapsed: true });
+    return el;
+  }
+
+  /**
+   * 义项行列表：collapsed 时仅推荐义项可见，其余义项收在「其他义项」内（展开后
+   * 改选收录）；每个义项行只渲染词典提供的原释义/翻译/例句（用户不能将改写的
+   * 文字冒充来源词典原释义）。
+   */
+  appendSenseRows(el, descriptor, payload, item, { collapsed }) {
+    const senses = item.entry?.senses ?? [];
+    const recommendedId = item.recommendedSenseId;
+    const other = [];
+    for (const sense of senses) {
+      const isRecommended = sense.senseId === recommendedId;
+      const row = this.buildSenseRow(descriptor, payload, item, sense, isRecommended);
+      if (!collapsed || isRecommended) el.append(row);
+      else other.push(row);
+    }
+    if (other.length === 0) return;
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'vocab-more';
+    more.textContent = `其他义项（${other.length}）`;
+    const list = document.createElement('div');
+    list.className = 'vocab-sense-list';
+    list.hidden = true;
+    for (const row of other) list.append(row);
+    more.addEventListener('click', () => {
+      list.hidden = !list.hidden;
+      more.textContent = list.hidden ? `其他义项（${other.length}）` : '收起其他义项';
+      this.position(descriptor.rect);
+    });
+    el.append(more, list);
+  }
+
+  buildSenseRow(descriptor, payload, item, sense, isRecommended) {
+    const row = document.createElement('div');
+    row.className = 'vocab-sense';
+    row.dataset.senseId = sense.senseId;
+    const definition = document.createElement('p');
+    definition.className = 'vocab-sense-definition';
+    definition.textContent = sense.definition ?? '';
+    row.append(definition);
+    const gloss = (sense.translations ?? []).find((t) => typeof t?.text === 'string' && t.text);
+    if (gloss) {
+      const glossEl = document.createElement('p');
+      glossEl.className = 'vocab-sense-gloss';
+      glossEl.textContent = gloss.text;
+      row.append(glossEl);
+    }
+    const example = (sense.examples ?? []).find((e) => typeof e?.text === 'string' && e.text);
+    if (example) {
+      const exampleEl = document.createElement('p');
+      exampleEl.className = 'vocab-sense-example';
+      exampleEl.textContent = example.text;
+      row.append(exampleEl);
+    }
+    const actionRow = document.createElement('div');
+    actionRow.className = 'vocab-sense-actions';
+    if (isRecommended) {
+      const chip = document.createElement('span');
+      chip.className = 'vocab-recommended-chip';
+      chip.textContent = '推荐';
+      actionRow.append(chip);
+    }
+    const collect = document.createElement('button');
+    collect.type = 'button';
+    collect.className = 'vocab-collect';
+    collect.dataset.senseId = sense.senseId;
+    collect.textContent = item.collectedAssetId && isRecommended ? '保存本次语境' : '收录';
+    const collectStatus = document.createElement('span');
+    collectStatus.className = 'vocab-collect-status';
+    collectStatus.hidden = true;
+    collect.addEventListener('click', () => {
+      this.collectSense(descriptor, payload, item, sense, collect, collectStatus);
+    });
+    actionRow.append(collect, collectStatus);
+    row.append(actionRow);
+    return row;
+  }
+
+  /**
+   * 收录一个义项（确认推荐或改选后）：写入学习资产；已收录资产再次收录 = 保存
+   * 本次语境（服务端按语境身份去重，重试幂等）。失败就地提示且按钮恢复可重试。
+   */
+  async collectSense(descriptor, payload, item, sense, collect, collectStatus) {
+    if (collect.disabled) return;
+    const { seed, context } = this.vocabSeedOf(descriptor);
+    // 句中形式：优先用发现阶段报告的原文形式（能在原句中找到时），否则用用户
+    // 的点击词/选文（阅读记录的「句中形式」如实反映原文）。
+    const inText =
+      typeof item.form === 'string' && item.form && context.includes(item.form) ? item.form : seed;
+    const formStart = inText && context.includes(inText) ? context.indexOf(inText) : null;
+    const viaRecommended = item.recommendedSenseId === sense.senseId;
+    collect.dataset.operationId ||= crypto.randomUUID();
+    collect.disabled = true;
+    collectStatus.hidden = true;
+    collectStatus.classList.remove('is-error');
+    try {
+      if (item.shownPromise) await item.shownPromise;
+      const response = await requestVocabularyCollect({
+        operationId: collect.dataset.operationId,
+        recommendationId: item.recommendationId,
+        senseRef: { sourceId: payload.source?.id, entryId: item.entry?.entryId, senseId: sense.senseId },
+        sentence: context,
+        form: inText || null,
+        formStart: formStart ?? undefined,
+        formEnd: formStart != null ? formStart + (inText?.length ?? 0) : undefined,
+        reading: {
+          documentId: this.docId,
+          page: this.page,
+          parseId: this.parseId,
+          anchorUnitId: descriptor.anchorUnitId,
+          sourceRanges: descriptor.ranges.map((range) => ({
+            unitId: range.unitId,
+            textStart: range.textStart,
+            textEnd: range.textEnd,
+          })),
+        },
+        viaRecommended,
+      });
+      // 更新缓存中的发现载荷：该项义项已收录（界面与缓存一致）。
+      delete collect.dataset.operationId;
+      item.collectedAssetId = response.asset?.id ?? item.collectedAssetId;
+      const wasCollected = collect.textContent === '保存本次语境';
+      collect.textContent = '保存本次语境';
+      collect.disabled = false;
+      collectStatus.textContent = response.readingDuplicated
+        ? '本次语境已保存过'
+        : wasCollected
+          ? '本次语境已保存'
+          : '已收录到个人词典';
+      collectStatus.hidden = false;
+    } catch (err) {
+      collect.disabled = false;
+      collectStatus.textContent = `收录失败：${err?.message ?? '未知错误'}`;
+      collectStatus.hidden = false;
+      collectStatus.classList.add('is-error');
+    }
   }
 }

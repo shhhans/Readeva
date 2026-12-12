@@ -61,6 +61,36 @@ function wordExplanationPrompt(targetName) {
 }
 
 /**
+ * 词汇发现提示词（Issue #85 第一阶段，两阶段交互之「LLM 发现表达」）：
+ * 从句子语境中识别与种子表达相关的词典价值表达（单词/短语动词/固定搭配/习语），
+ * 归一到词典基本形（考虑变形与分隔短语动词）。LLM 只负责发现；候选义项由程序
+ * 查询来源词典提供，LLM 不得自造释义。
+ */
+const DISCOVERY_SYSTEM_PROMPT = [
+  'You are a vocabulary discovery assistant for English reading.',
+  'Identify dictionary-worthy English expressions (single words, phrasal verbs, collocations, idioms) that appear in the given context and relate to the seed text.',
+  'Consider inflected forms (tense, plural, gerund) and separated phrasal verbs (e.g. "look the word up" relates to "look up"); always return the base dictionary form.',
+  'Reply with STRICT JSON only — no explanations, no code fences — in exactly this shape:',
+  '{"expressions":[{"expression":"base form","form":"form as it appears in the context"}]}',
+  'Return at most 3 items and no duplicates. If nothing relevant can be identified, reply {"expressions":[]}.',
+].join(' ');
+
+/**
+ * 义项选择提示词（Issue #85 第一阶段，两阶段交互之「LLM 选择候选义项」）：
+ * 只能从程序提供的候选义项中选择，或明确返回无法匹配；不提供候选以外的内容。
+ * 程序在响应后严格校验引用是否真实存在。
+ */
+const SENSE_SELECT_SYSTEM_PROMPT = [
+  'You are a dictionary sense selector.',
+  'You are given a sentence context and candidate senses (with their ids) from a dictionary for one or more expressions.',
+  'For each expression choose the single candidate sense id that best matches how the expression is used in this context.',
+  'If none of the candidate senses fits the context, or you are not sure, use null for that expression.',
+  'Never invent sense ids — only use the candidate ids provided.',
+  'Reply with STRICT JSON only — no explanations, no code fences — in exactly this shape:',
+  '{"selections":[{"expression":"the expression","senseId":"candidate sense id or null"}]}',
+].join(' ');
+
+/**
  * M 系列模型可能在 message.content 中内嵌 <think>…</think> 思考段（非流式输出）；
  * 翻译只取思考后的正文。没有思考段时原样返回。
  */
@@ -68,6 +98,23 @@ function stripThinking(content) {
   return String(content)
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .trim();
+}
+
+/**
+ * 从思考后正文中提取第一个完整 JSON 对象（Issue #85 词汇发现的两阶段结构化
+ * 返回）：模型可能偶有前后缀文字，取首个 "{" 到最后一个 "}" 之间片段解析；
+ * 解析失败返回 null（调用方按异常结构化返回处理，不伪造词典依据）。
+ */
+function extractJsonObject(text) {
+  const content = String(text ?? '');
+  const start = content.indexOf('{');
+  const end = content.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(content.slice(start, end + 1));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -156,6 +203,82 @@ export class MiniMaxTranslator {
       systemContent: wordExplanationPrompt(targetLanguagePromptName(targetLanguage)),
       userContent,
     });
+  }
+
+  /**
+   * 阶段一（Issue #85）：从句子语境发现与种子表达相关的词典价值表达。
+   * 返回 { expressions: [{ expression, form }], model }（≤3 项）；异常结构化
+   * 返回（非 JSON/缺 expressions 数组）抛 MinimaxServiceError。
+   */
+  async discoverExpressions({ seed, context }) {
+    if (!this.apiKey) {
+      throw new MinimaxServiceError('minimax api key is not configured');
+    }
+    const trimmedSeed = String(seed ?? '').trim();
+    const trimmedContext = String(context ?? '').trim();
+    if (!trimmedSeed || !trimmedContext) {
+      throw new MinimaxServiceError('seed and context are required for discovery');
+    }
+    const { text, model } = await this.#chat({
+      systemContent: DISCOVERY_SYSTEM_PROMPT,
+      userContent: `Seed: ${trimmedSeed}\nContext: ${trimmedContext}`,
+    });
+    const parsed = extractJsonObject(text);
+    if (!parsed || !Array.isArray(parsed.expressions)) {
+      throw new MinimaxServiceError('vocabulary discovery response is not valid JSON');
+    }
+    const expressions = [];
+    for (const item of parsed.expressions) {
+      const expression = typeof item?.expression === 'string' ? item.expression.trim() : '';
+      if (!expression) continue;
+      const form = typeof item?.form === 'string' && item.form.trim() ? item.form.trim() : null;
+      expressions.push({
+        expression: expression.slice(0, 80),
+        form: form ? form.slice(0, 80) : null,
+      });
+    }
+    return { expressions: expressions.slice(0, 3), model };
+  }
+
+  /**
+   * 阶段二（Issue #85）：从程序提供的候选义项中按语境选择（或明确无法匹配）。
+   * candidates: [{ expression, senses: [{ senseId, definition }] }]；
+   * 返回 { selections: [{ expression, senseId }], model }——senseId 为 null 表示
+   * 无法匹配；异常结构化返回抛 MinimaxServiceError。引用是否真实存在由调用方
+   * 严格校验（引用存在不等于语义选择正确）。
+   */
+  async selectSenses({ context, candidates }) {
+    if (!this.apiKey) {
+      throw new MinimaxServiceError('minimax api key is not configured');
+    }
+    const trimmedContext = String(context ?? '').trim();
+    if (!trimmedContext || !Array.isArray(candidates) || candidates.length === 0) {
+      throw new MinimaxServiceError('context and candidates are required for sense selection');
+    }
+    const lines = [];
+    for (const candidate of candidates) {
+      lines.push(`Expression: ${candidate.expression}`);
+      for (const sense of candidate.senses ?? []) {
+        lines.push(`- ${sense.senseId}: ${sense.definition ?? ''}`);
+      }
+      lines.push('');
+    }
+    const { text, model } = await this.#chat({
+      systemContent: SENSE_SELECT_SYSTEM_PROMPT,
+      userContent: `Context: ${trimmedContext}\n\n${lines.join('\n')}`,
+    });
+    const parsed = extractJsonObject(text);
+    const rawSelections = Array.isArray(parsed?.selections) ? parsed.selections : null;
+    if (!rawSelections) {
+      throw new MinimaxServiceError('vocabulary sense selection response is not valid JSON');
+    }
+    const selections = [];
+    for (const item of rawSelections) {
+      if (typeof item?.expression !== 'string' || !item.expression.trim()) continue;
+      const senseId = typeof item.senseId === 'string' && item.senseId.trim() ? item.senseId.trim() : null;
+      selections.push({ expression: item.expression.trim(), senseId });
+    }
+    return { selections, model };
   }
 
   /**

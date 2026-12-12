@@ -433,17 +433,18 @@ test.describe('选词查词浏览器流程（查询浮层）', () => {
 
   test('未收录词条：自动回退 LLM 句子上下文解释并标注来源', async ({ page }) => {
     await openReader(page);
-    const callsBefore = minimax.chatCalls();
+    const explanationRequests = () => minimax.requests.filter((request) => request.text.startsWith('Word:'));
+    const callsBefore = explanationRequests().length;
     await clickPanelWord(page, 'document');
     await expect(page.locator('#query-popover')).toBeVisible();
     await expect(page.locator('#qp-source')).toHaveText('AI');
     await expect(page.locator('#qp-note')).toContainText('词典未收录「document」');
     await expect(page.locator('.qp-explanation')).toContainText('【释】');
     await expect(page.locator('.qp-engine-row .translation-engine')).toHaveText('MiniMax-M3.1-Flash');
-    expect(minimax.chatCalls()).toBe(callsBefore + 1);
+    expect(explanationRequests()).toHaveLength(callsBefore + 1);
     // LLM 输入带所在句子上下文（块级原文）。
-    expect(minimax.requests.at(-1).text).toContain('Word: document');
-    expect(minimax.requests.at(-1).text).toContain(
+    expect(explanationRequests().at(-1).text).toContain('Word: document');
+    expect(explanationRequests().at(-1).text).toContain(
       'The reading position of this document is stored per content identity',
     );
     // 首版不维护查词历史：查询不写入任何本地存储（缓存仅内存会话）。
@@ -482,7 +483,7 @@ test.describe('选词查词浏览器流程（查询浮层）', () => {
       await expect(page.locator('#qp-note')).toContainText('词典查询失败');
       await expect(page.locator('#qp-note')).toContainText('dictionary data not prepared');
       await expect(page.locator('.qp-explanation')).toContainText('【释】');
-      expect(minimax2.chatCalls()).toBe(1);
+      expect(minimax2.requests.filter((request) => request.text.startsWith('Word:'))).toHaveLength(1);
       // 无归因信息（词典故障）：页脚降级为静态文案（hidden 属性不被 CSS 覆盖）。
       await expect(page.locator('#qp-footer')).toBeHidden();
     } finally {
