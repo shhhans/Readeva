@@ -1,4 +1,4 @@
-import {
+﻿import {
   fetchDocuments,
   fetchDocument,
   fetchProgress,
@@ -20,6 +20,7 @@ import { WordSelection } from './word-selection.js';
 import { SelectionQuery } from './selection-query.js';
 import { WordNotes } from './word-notes.js';
 import { Translator } from './translator.js';
+import { VocabularyPage } from './vocabulary.js';
 import { escapeSelector } from './dom-utils.js';
 
 const state = {
@@ -60,13 +61,22 @@ function switchView(name) {
   state.view = name;
   $('#view-library').hidden = name !== 'library';
   $('#view-reader').hidden = name !== 'reader';
+  $('#view-vocabulary').hidden = name !== 'vocabulary';
 }
 
 function route() {
   const hash = window.location.hash || '#/';
-  const match = hash.match(/^#\/read\/([0-9a-fA-F]{8,128})$/);
-  if (match) showReader(match[1]);
-  else showLibrary();
+  const match = hash.match(/^#\/read\/([0-9a-fA-F]{8,128})(?:\/(\d+))?(?:\?unit=([\w.-]+))?$/);
+  if (match) {
+    showReader(match[1], {
+      page: match[2] ? Number(match[2]) : null,
+      unit: match[3] ? decodeURIComponent(match[3]) : null,
+    });
+  } else if (/^#\/vocabulary\/?$/.test(hash)) {
+    showVocabulary();
+  } else {
+    showLibrary();
+  }
 }
 
 window.addEventListener('hashchange', route);
@@ -389,6 +399,8 @@ function teardownReader() {
   state.saveTimer = 0;
   state.docId = null;
   state.ready = Promise.resolve();
+  clearInterval(state.anchorLocateTimer);
+  state.anchorLocateTimer = 0;
   if (state.viewer) {
     state.viewer.destroy();
     state.viewer = null;
@@ -440,7 +452,7 @@ window.addEventListener('pagehide', () => {
   }
 });
 
-async function showReader(docId) {
+async function showReader(docId, { page = null, unit = null } = {}) {
   teardownReader();
   switchView('reader');
   showStatus($('#reader-error'), '');
@@ -453,20 +465,33 @@ async function showReader(docId) {
     $('#page-total').textContent = String(doc.pageCount);
 
     const { progress } = await fetchProgress(docId);
+    // 返回原文（个人词典阅读记录定位）：带页码锚点打开时直接归位该页。
+    const targetPage = Number.isInteger(page) && page >= 1 && page <= doc.pageCount ? page : progress.page;
     // 上报阅读位置：服务端按「当前页及后续页优先，其余降级」调度整本解析（Issue #5）。
-    updateReadingPosition(docId, progress.page).catch(() => {});
+    updateReadingPosition(docId, targetPage).catch(() => {});
 
     const viewer = new PdfViewer({ canvas: $('#pdf-canvas'), container: $('#viewer') });
     state.viewer = viewer;
 
-    state.ready = viewer.open(pdfFileUrl(docId), { page: progress.page, zoom: progress.zoom });
-    const { page, zoom } = await state.ready;
-    updateReaderUi({ page, zoom });
+    state.ready = viewer.open(pdfFileUrl(docId), { page: targetPage, zoom: progress.zoom });
+    const { page: openedPage, zoom } = await state.ready;
+    updateReaderUi({ page: openedPage, zoom });
     // 原页已渲染，右侧解析面板独立异步加载，不阻塞阅读。
-    state.parsePanel.showPage(docId, page);
+    // 个人词典「返回原文」锚点：内容渲染后定位（锚点不在当前解析中则不误跳）。
+    startAnchorLocate(unit);
+    state.parsePanel.showPage(docId, openedPage);
   } catch (err) {
     showStatus($('#reader-error'), `无法打开文档：${err.message}`);
   }
+}
+
+async function showVocabulary() {
+  teardownReader();
+  switchView('vocabulary');
+  state.vocabulary.reset();
+  await state.vocabulary.show().catch((err) => {
+    showStatus($('#vocab-status'), `加载个人词典失败：${err?.message ?? '未知错误'}`, { error: true });
+  });
 }
 
 async function applyViewerAction(action) {
@@ -556,6 +581,47 @@ state.wordNotes = new WordNotes({
   blocks: $('#parse-blocks'),
 });
 state.wordNotes.attach();
+
+// 个人词典视图（Issue #85）：收录资产与待匹配候选集合（书库/阅读视图均有入口）。
+state.vocabulary = new VocabularyPage();
+state.vocabulary.attach();
+
+// 「返回原文」锚点定位（Issue #85）：解析内容渲染后定位到记录的锚点单元。
+// 锚点仅在当前解析中真实存在时才滚动定位（可靠确认才定位）；不在（重解析替换/
+// 失效）时不误跳，短窗口内持续等待（内容可能异步渲染/重渲染），超时放弃。
+function startAnchorLocate(unit) {
+  if (!unit) return;
+  clearInterval(state.anchorLocateTimer);
+  const deadline = Date.now() + 8000;
+  let scrolled = false;
+  state.anchorLocateTimer = setInterval(() => {
+    if (state.view !== 'reader' || Date.now() > deadline) {
+      clearInterval(state.anchorLocateTimer);
+      state.anchorLocateTimer = 0;
+      return;
+    }
+    const sel = escapeSelector(unit);
+    const anchorEl = document.querySelector(
+      `#parse-content [data-text-unit-id="${sel}"], #parse-content [data-block-id="${sel}"]`,
+    );
+    if (!anchorEl) return; // 锚点不在当前解析中：不误跳到其他文字。
+    if (!scrolled) {
+      scrolled = true;
+      const content = $('#parse-content');
+      const contentRect = content.getBoundingClientRect();
+      const rect = anchorEl.getBoundingClientRect();
+      content.scrollTop += rect.top - contentRect.top - (contentRect.height - rect.height) / 2;
+    }
+    anchorEl.classList.add('anchor-flash');
+  }, 400);
+}
+
+$('#library-vocabulary-button').addEventListener('click', () => {
+  window.location.hash = '#/vocabulary';
+});
+$('#reader-vocabulary-button').addEventListener('click', () => {
+  window.location.hash = '#/vocabulary';
+});
 
 // 选文与内容块翻译（Issue #8）：内容块/区域翻译入口与已保存译文取回恢复；
 // 请求中/失败状态可见。选文临时查询由查询浮层负责（Issue #55）。
