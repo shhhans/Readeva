@@ -1,0 +1,273 @@
+{
+  "schemaVersion": 1,
+  "kind": "readeva-mock-dictionary",
+  "notice": "自编合成模拟数据（mock），仅用于个人词典第一阶段功能演示；非 Collins、Cambridge、Merriam-Webster、Oxford 的真实内容，不冒充出版社数据。",
+  "sources": [
+    {
+      "id": "mock-learner-en",
+      "displayName": "Readeva 模拟学习词典",
+      "mock": true,
+      "language": "en",
+      "snapshot": "2026-12-r1",
+      "notice": "自编合成模拟数据（mock），仅用于第一阶段功能演示。"
+    }
+  ],
+  "entries": [
+    {
+      "entryId": "cabin",
+      "headword": "cabin",
+      "type": "word",
+      "forms": ["cabins"],
+      "senses": [
+        {
+          "senseId": "cabin.1",
+          "definition": "a small house, especially one built of wood in a forest area",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "（林间）小木屋" }],
+          "examples": [{ "text": "They rented a log cabin by the lake for the weekend." }]
+        },
+        {
+          "senseId": "cabin.2",
+          "definition": "the area where passengers sit in an aircraft or ship",
+          "definitionLanguage": "en",
+          "labels": ["aviation"],
+          "translations": [{ "language": "zh", "text": "（飞机或轮船的）客舱" }],
+          "examples": [{ "text": "The cabin crew announced that landing was imminent." }]
+        }
+      ]
+    },
+    {
+      "entryId": "pressure",
+      "headword": "pressure",
+      "type": "word",
+      "forms": ["pressures"],
+      "senses": [
+        {
+          "senseId": "pressure.1",
+          "definition": "the force produced by a gas or liquid pressing against a surface",
+          "definitionLanguage": "en",
+          "labels": ["physics"],
+          "translations": [{ "language": "zh", "text": "压力（物理）" }],
+          "examples": [{ "text": "Check the tyre pressure before a long drive." }]
+        },
+        {
+          "senseId": "pressure.2",
+          "definition": "a feeling of worry caused by the demands of a situation",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "心理压力" }],
+          "examples": [{ "text": "She left the job because she could not stand the pressure." }]
+        }
+      ]
+    },
+    {
+      "entryId": "identity",
+      "headword": "identity",
+      "type": "word",
+      "forms": ["identities"],
+      "senses": [
+        {
+          "senseId": "identity.1",
+          "definition": "who a person is, or the qualities that make a person or group special",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "身份；特性" }],
+          "examples": [{ "text": "The police checked his identity at the border." }]
+        },
+        {
+          "senseId": "identity.2",
+          "definition": "the state of being exactly the same",
+          "definitionLanguage": "en",
+          "labels": ["formal"],
+          "translations": [{ "language": "zh", "text": "同一；完全相同" }],
+          "examples": [{ "text": "The fingerprint established the identity of the suspect." }]
+        }
+      ]
+    },
+    {
+      "entryId": "run",
+      "headword": "run",
+      "type": "word",
+      "forms": ["runs", "running", "ran"],
+      "senses": [
+        {
+          "senseId": "run.1",
+          "definition": "to move quickly using your legs",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "跑；奔跑" }],
+          "examples": [{ "text": "He runs five kilometres every morning." }]
+        },
+        {
+          "senseId": "run.2",
+          "definition": "to organize or be in charge of a business or activity",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "经营；管理" }],
+          "examples": [{ "text": "She runs a small bakery near the station." }]
+        },
+        {
+          "senseId": "run.3",
+          "definition": "to work or operate, especially about a machine or engine",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "（机器）运转；运行" }],
+          "examples": [{ "text": "The engine runs smoothly after the repair." }]
+        }
+      ]
+    },
+    {
+      "entryId": "give-up",
+      "headword": "give up",
+      "type": "phrasal-verb",
+      "forms": ["gives up", "gave up", "giving up"],
+      "senses": [
+        {
+          "senseId": "give-up.1",
+          "definition": "to stop trying to do something",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "放弃；不再尝试" }],
+          "examples": [{ "text": "Don't give up now — you're almost at the finish line." }]
+        },
+        {
+          "senseId": "give-up.2",
+          "definition": "to stop doing or having something, especially a habit",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "戒除；舍弃" }],
+          "examples": [{ "text": "He gave up smoking for the sake of his health." }]
+        }
+      ]
+    },
+    {
+      "entryId": "turn-down",
+      "headword": "turn down",
+      "type": "phrasal-verb",
+      "forms": ["turns down", "turned down", "turning down"],
+      "senses": [
+        {
+          "senseId": "turn-down.1",
+          "definition": "to refuse an offer, request or invitation",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "拒绝" }],
+          "examples": [{ "text": "She turned down the job offer because of the low salary." }]
+        },
+        {
+          "senseId": "turn-down.2",
+          "definition": "to reduce the amount of sound, heat or light produced by something",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "调低（音量、热度、亮度）" }],
+          "examples": [{ "text": "Could you turn down the music? I'm studying." }]
+        }
+      ]
+    },
+    {
+      "entryId": "look-up",
+      "headword": "look up",
+      "type": "phrasal-verb",
+      "forms": ["looks up", "looked up", "looking up"],
+      "senses": [
+        {
+          "senseId": "look-up.1",
+          "definition": "to try to find information in a book, list or database",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "查阅；查找" }],
+          "examples": [{ "text": "I looked the word up in a dictionary." }]
+        },
+        {
+          "senseId": "look-up.2",
+          "definition": "to improve, especially about a difficult situation",
+          "definitionLanguage": "en",
+          "labels": ["informal"],
+          "translations": [{ "language": "zh", "text": "好转；改善" }],
+          "examples": [{ "text": "Things are finally looking up for the family." }]
+        }
+      ]
+    },
+    {
+      "entryId": "look-forward-to",
+      "headword": "look forward to",
+      "type": "collocation",
+      "forms": ["looks forward to", "looked forward to", "looking forward to"],
+      "senses": [
+        {
+          "senseId": "look-forward-to.1",
+          "definition": "to feel excited and pleased about something that is going to happen",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "期待；盼望" }],
+          "examples": [{ "text": "I'm looking forward to meeting you next week." }]
+        }
+      ]
+    },
+    {
+      "entryId": "break-the-ice",
+      "headword": "break the ice",
+      "type": "idiom",
+      "forms": ["breaks the ice", "broke the ice", "breaking the ice"],
+      "senses": [
+        {
+          "senseId": "break-the-ice.1",
+          "definition": "to say or do something that makes people feel less nervous when they first meet",
+          "definitionLanguage": "en",
+          "labels": ["idiom"],
+          "translations": [{ "language": "zh", "text": "打破僵局；活跃气氛" }],
+          "examples": [{ "text": "He told a joke to break the ice at the meeting." }]
+        }
+      ]
+    },
+    {
+      "entryId": "once-in-a-blue-moon",
+      "headword": "once in a blue moon",
+      "type": "idiom",
+      "forms": [],
+      "senses": [
+        {
+          "senseId": "once-in-a-blue-moon.1",
+          "definition": "very rarely; almost never",
+          "definitionLanguage": "en",
+          "labels": ["idiom"],
+          "translations": [{ "language": "zh", "text": "千载难逢；非常罕见" }],
+          "examples": [{ "text": "We go to the theatre once in a blue moon." }]
+        }
+      ]
+    },
+    {
+      "entryId": "bear-fruit",
+      "headword": "bear fruit",
+      "type": "idiom",
+      "forms": ["bears fruit", "bore fruit", "bearing fruit"],
+      "senses": [
+        {
+          "senseId": "bear-fruit.1",
+          "definition": "to produce successful results after a period of work or waiting",
+          "definitionLanguage": "en",
+          "labels": ["idiom"],
+          "translations": [{ "language": "zh", "text": "取得成效；奏效" }],
+          "examples": [{ "text": "Months of negotiation finally bore fruit." }]
+        }
+      ]
+    },
+    {
+      "entryId": "keep-an-eye-on",
+      "headword": "keep an eye on",
+      "type": "collocation",
+      "forms": ["keeps an eye on", "kept an eye on", "keeping an eye on"],
+      "senses": [
+        {
+          "senseId": "keep-an-eye-on.1",
+          "definition": "to watch carefully and take care of someone or something",
+          "definitionLanguage": "en",
+          "labels": [],
+          "translations": [{ "language": "zh", "text": "留意；照看" }],
+          "examples": [{ "text": "Could you keep an eye on my luggage for a minute?" }]
+        }
+      ]
+    }
+  ]
+}

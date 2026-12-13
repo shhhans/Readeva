@@ -37,6 +37,7 @@ test.describe.configure({ mode: 'serial' });
 let service;
 let docling;
 let minimax;
+let vocabMinimax;
 let docId;
 let dictDir;
 
@@ -47,6 +48,7 @@ test.beforeAll(async () => {
     // LLM 解释请求（word-lookup 回退）的 user message 以 "Word:" 开头：返回确定性解释。
     translate: (text) => (text.startsWith('Word:') ? '【释】LLM explanation' : `【译】${text}`),
   });
+  vocabMinimax = await startMockMinimax();
   docling = await startMockDocling({
     byPage: { 1: LAYOUT_DOC, 2: LEGACY_DOC, 3: WORD_BOUNDARY_DOC, 4: LAYOUT_DOC, 5: PAGE3_DOC },
   });
@@ -54,6 +56,7 @@ test.beforeAll(async () => {
     env: {
       READEVA_DOCLING_URL: docling.base,
       READEVA_MINIMAX_BASE_URL: `${minimax.base}/v1`,
+      READEVA_VOCABULARY_LLM_BASE_URL: `${vocabMinimax.base}/v1`,
       MINIMAX_API_KEY: TEST_KEY,
       READEVA_ECDICT_DIR: dictDir,
     },
@@ -80,6 +83,7 @@ test.afterAll(async () => {
   await stopService(service);
   if (docling) await docling.close();
   if (minimax) await minimax.close();
+  if (vocabMinimax) await vocabMinimax.close();
   fs.rmSync(dictDir, { recursive: true, force: true });
 });
 
@@ -518,6 +522,7 @@ test('重启服务后恢复：锚点、来源范围与悬停关联高亮一致',
     env: {
       READEVA_DOCLING_URL: docling.base,
       READEVA_MINIMAX_BASE_URL: `${minimax.base}/v1`,
+      READEVA_VOCABULARY_LLM_BASE_URL: `${vocabMinimax.base}/v1`,
       MINIMAX_API_KEY: TEST_KEY,
       READEVA_ECDICT_DIR: dictDir,
     },

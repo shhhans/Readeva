@@ -413,3 +413,7 @@ GitHub Actions 中 `checks` 成功后，`windows-latest` 与 `ubuntu-latest` 各
 - `tests/fixtures/docling/default-page.json`、`tests/fixtures/docling/page-3.json` 为固定 Docling 结果（DoclingDocument JSON）：标题/小节、段落（含缺位置样例）、无序/有序列表、4×3 表格（列头+数据）、内嵌 PNG 图片资源、furniture 页眉页脚（应被跳过）。
 - `tests/fixtures/docling/linkage-page.json`（双向联动样例页：全部块带位置，含 `BOTTOMLEFT` 坐标系样例）、`tests/fixtures/docling/broken-positions-page.json`（零尺寸无效 bbox 与缺位置样例）供联动用例使用。
 - `tests/fixtures/dict/ecdict-fixture.csv`（固定 ECDICT 样例 CSV，ECDICT 真实格式：13 列、引号包裹含逗号字段、字面 `\n` 分行、含空格/连字符/撇号/大写词条与重复行）由 `scripts/build-dictionary.mjs` 在词典用例中构建为临时词典目录，**不依赖真实数据文件**；真实数据准备见 [configuration.md「词典数据准备」](configuration.md#词典数据准备ecdict离线查词)。
+
+## 个人词典（Issue #85）
+
+`vocabulary-browser.spec.js` 覆盖阅读浮层的推荐、改选、重复收录与降级；`vocabulary-page.spec.js` 覆盖书库和阅读入口、搜索、详情、候选绑定、删除及文档生命周期；`vocabulary-api.spec.js` 补充来源引用校验、操作重试、持久化和定位契约。模拟模型测试验证交互与接口，真实模型发现与选义质量需另行实测。

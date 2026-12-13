@@ -49,6 +49,10 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  *     READEVA_ECDICT_DIR；false 跳过（不配置词典端点）。
  * @param {string} [options.dictionaryCsv] 覆盖词典 fixture CSV 路径（工具边界注入用）。
  * @param {object} [options.minimax] 透传 startMockMinimax 选项（如 translate）。
+ * @param {object|null} [options.vocabLlm] 个人词典词汇发现专用 mock（Issue #85）：
+ *     提供时创建独立 mock 实例并以 READEVA_VOCABULARY_LLM_BASE_URL 指向它，
+ *     与翻译调用隔离（词汇发现的请求计数/行为脚本独立）；不提供时词汇发现
+ *     与翻译共用同一上游（生产默认）。
  * @param {object} [options.env] 追加服务进程环境变量（并发/宽限期等调度配置透传）。
  * @param {string} [options.pdfPath] 导入的 PDF 文件路径（默认 tests/fixtures/sample-a.pdf）。
  * @param {string} [options.filename] 导入时的 x-filename 文件名。
@@ -59,6 +63,7 @@ export function createReaderHarness({
   dictionary = true,
   dictionaryCsv = DEFAULT_DICT_CSV,
   minimax: minimaxOptions = {},
+  vocabLlm: vocabLlmOptions = {},
   env: extraEnv = {},
   pdfPath = DEFAULT_PDF,
   filename = 'sample-a.pdf',
@@ -68,6 +73,7 @@ export function createReaderHarness({
     service: null,
     docling: null,
     minimax: null,
+    vocabMinimax: null,
     docId: null,
     dictDir: null,
     base: null,
@@ -88,6 +94,10 @@ export function createReaderHarness({
 
     // 2-3. 翻译与解析 mock（与测试同进程，行为注入/计数经句柄直通）。
     harness.minimax = await startMockMinimax(minimaxOptions);
+    if (vocabLlmOptions !== null && vocabLlmOptions !== undefined) {
+      // Issue #85：词汇发现专用 mock（与翻译调用隔离）。
+      harness.vocabMinimax = await startMockMinimax(vocabLlmOptions);
+    }
     harness.docling = await startMockDocling({ byPage: pages });
 
     // 4. 独立服务进程（与生产 npm start 相同入口；env 与既有 spec 样板一致）。
@@ -96,6 +106,9 @@ export function createReaderHarness({
         READEVA_DOCLING_URL: harness.docling.base,
         READEVA_MINIMAX_BASE_URL: `${harness.minimax.base}/v1`,
         MINIMAX_API_KEY: TEST_MINIMAX_KEY,
+        ...(harness.vocabMinimax
+          ? { READEVA_VOCABULARY_LLM_BASE_URL: `${harness.vocabMinimax.base}/v1` }
+          : {}),
         ...(harness.dictDir ? { READEVA_ECDICT_DIR: harness.dictDir } : {}),
         ...extraEnv,
       },
@@ -150,6 +163,7 @@ export function createReaderHarness({
     if (harness.service) await stopService(harness.service);
     if (harness.docling) await harness.docling.close();
     if (harness.minimax) await harness.minimax.close();
+    if (harness.vocabMinimax) await harness.vocabMinimax.close();
     if (harness.dictDir) fs.rmSync(harness.dictDir, { recursive: true, force: true });
   };
 
@@ -264,6 +278,18 @@ export function createReaderHarness({
   harness.fetchWordNotes = async (pageNo = 1) => {
     const res = await fetch(`${harness.base}/api/documents/${harness.docId}/pages/${pageNo}/word-notes`);
     return (await res.json()).notes;
+  };
+
+  /** 服务端真值：个人词典资产列表（Issue #85）。 */
+  harness.fetchVocabAssets = async () => {
+    const res = await fetch(`${harness.base}/api/vocabulary/assets`);
+    return (await res.json()).assets;
+  };
+
+  /** 服务端真值：个人词典候选列表（Issue #85，status 默认 all）。 */
+  harness.fetchVocabCandidates = async (status = 'all') => {
+    const res = await fetch(`${harness.base}/api/vocabulary/candidates?status=${status}`);
+    return (await res.json()).candidates;
   };
 
   // ---- 显式等待与计数观察契约（Story 13-15；交互原语不隐式等待全页异步任务）----

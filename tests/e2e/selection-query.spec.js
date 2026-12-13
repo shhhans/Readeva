@@ -34,6 +34,7 @@ test.describe.configure({ mode: 'serial' });
 let service;
 let docling;
 let minimax;
+let vocabMinimax;
 let docId;
 let dictDir;
 
@@ -44,6 +45,7 @@ test.beforeAll(async () => {
     // LLM 解释请求（word-lookup 回退）的 user message 以 "Word:" 开头：返回确定性解释。
     translate: (text) => (text.startsWith('Word:') ? '【释】LLM explanation' : `【译】${text}`),
   });
+  vocabMinimax = await startMockMinimax();
   docling = await startMockDocling({
     byPage: { 1: LAYOUT_DOC, 2: LEGACY_DOC, 3: WORD_BOUNDARY_DOC, 4: LAYOUT_DOC },
   });
@@ -51,6 +53,7 @@ test.beforeAll(async () => {
     env: {
       READEVA_DOCLING_URL: docling.base,
       READEVA_MINIMAX_BASE_URL: `${minimax.base}/v1`,
+      READEVA_VOCABULARY_LLM_BASE_URL: `${vocabMinimax.base}/v1`,
       MINIMAX_API_KEY: TEST_KEY,
       READEVA_ECDICT_DIR: dictDir,
     },
@@ -78,6 +81,7 @@ test.afterAll(async () => {
   await stopService(service);
   if (docling) await docling.close();
   if (minimax) await minimax.close();
+  if (vocabMinimax) await vocabMinimax.close();
   fs.rmSync(dictDir, { recursive: true, force: true });
 });
 
@@ -196,9 +200,15 @@ test('单击整词查词典命中：浮层靠近选区且受视口约束，选�
   const selectionText = await page.evaluate(() => window.getSelection().toString());
   expect(selectionText).toBe('cabin');
 
-  // 浮层靠近释放词（紧贴词下方 6px）且整体在视口内。
+  // 浮层靠近释放词；空间不足时位于词上方或贴合视口。
   const box = await popover.boundingBox();
-  expect(Math.abs(box.y - (rect.bottom + 6))).toBeLessThanOrEqual(2);
+  expect(
+    Math.min(
+      Math.abs(box.y - (rect.bottom + 6)),
+      Math.abs(box.y + box.height - (rect.top - 6)),
+      Math.abs(box.y + box.height - (800 - 8)),
+    ),
+  ).toBeLessThanOrEqual(2);
   expect(box.x).toBeGreaterThanOrEqual(8);
   expect(box.x + box.width).toBeLessThanOrEqual(1280 - 8);
   expect(box.y + box.height).toBeLessThanOrEqual(800 - 8);
@@ -381,7 +391,13 @@ test('正反向跨区域拖选：按正文顺序组合；反向同文本命中�
   expect(minimax.chatCalls()).toBe(callsBefore + 1); // 缓存复用，零新增上游调用
   const rect = await wordRect(page, 'preserved');
   const box = await page.locator('#query-popover').boundingBox();
-  expect(Math.abs(box.y - (rect.bottom + 6))).toBeLessThanOrEqual(2);
+  expect(
+    Math.min(
+      Math.abs(box.y - (rect.bottom + 6)),
+      Math.abs(box.y + box.height - (rect.top - 6)),
+      Math.abs(box.y + box.height - (800 - 8)),
+    ),
+  ).toBeLessThanOrEqual(2);
 });
 
 test('长译文在浮层内滚动，浮层不超出可视区域', async ({ page }) => {
